@@ -3439,9 +3439,39 @@ class MegaBot(commands.Bot):
             await asyncio.gather(self._verification_task, return_exceptions=True)
         await super().close()
 
+    async def _sync_dashboard_guild_cache(self):
+        collection = cedar_cove_db["dashboard_bot_guilds"]
+        documents = [
+            {"_id": str(guild.id), "name": guild.name, "icon": guild.icon.key if guild.icon else None}
+            for guild in self.guilds
+        ]
+        await collection.delete_many({})
+        if documents:
+            await collection.insert_many(documents)
+
     async def on_ready(self):
         logger.info("Logged in as %s (ID: %s)", self.user, self.user.id)
         logger.info("Connected to %d guild(s).", len(self.guilds))
+        try:
+            await self._sync_dashboard_guild_cache()
+        except Exception:
+            logger.exception("Could not refresh the dashboard server list")
+
+    async def on_guild_join(self, guild):
+        try:
+            await cedar_cove_db["dashboard_bot_guilds"].replace_one(
+                {"_id": str(guild.id)},
+                {"_id": str(guild.id), "name": guild.name, "icon": guild.icon.key if guild.icon else None},
+                upsert=True,
+            )
+        except Exception:
+            logger.exception("Could not add a server to the dashboard server list")
+
+    async def on_guild_remove(self, guild):
+        try:
+            await cedar_cove_db["dashboard_bot_guilds"].delete_one({"_id": str(guild.id)})
+        except Exception:
+            logger.exception("Could not remove a server from the dashboard server list")
 
 
 bot = MegaBot()
