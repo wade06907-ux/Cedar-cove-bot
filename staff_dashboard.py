@@ -620,6 +620,9 @@ async def _audit_log_reader_loop(bot):
 
                     # Resolve Discord targets to readable names instead of showing
                     # discord.Object's raw Python representation in the log.
+                    changes = getattr(entry, "changes", None)
+                    change_before = getattr(changes, "before", None)
+                    change_after = getattr(changes, "after", None)
                     target_id = getattr(target, "id", None) or getattr(entry, "target_id", None)
                     target_name = None
                     target_mention = getattr(target, "mention", None) if target is not None else None
@@ -627,6 +630,11 @@ async def _audit_log_reader_loop(bot):
                         target_name = (
                             getattr(target, "display_name", None)
                             or getattr(target, "name", None)
+                        )
+                    if not target_name:
+                        target_name = (
+                            getattr(change_after, "name", None)
+                            or getattr(change_before, "name", None)
                         )
                     if not target_name and target_id:
                         resolved = (
@@ -655,7 +663,6 @@ async def _audit_log_reader_loop(bot):
                         embed.add_field(name="Reason", value=str(entry.reason)[:1024], inline=False)
 
                     details = []
-                    changes = getattr(entry, "changes", None)
                     # discord.py exposes AuditLogChanges as an object, not an iterable.
                     # Read its known before/after attributes safely.
                     change_keys = (
