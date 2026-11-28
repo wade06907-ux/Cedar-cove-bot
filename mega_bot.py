@@ -4767,6 +4767,7 @@ async def noxen_help(interaction: discord.Interaction):
 # ---------------------------------------------------------------------------
 
 cross_server_channel_links = cedar_cove_db["cross_server_channel_links"]
+bot.cross_server_channel_links = cross_server_channel_links
 
 
 class ConnectSourceSelect(discord.ui.Select):
