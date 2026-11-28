@@ -64,9 +64,6 @@ oauth_handoffs = db["discord_oauth_handoffs"]
 DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "").strip()
 DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
 DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", "").strip()
-DISCORD_GUILD_ID = os.getenv("DISCORD_GUILD_ID", "").strip()
-DISCORD_BOT_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
-DISCORD_STAFF_ROLE_IDS = {value.strip() for value in os.getenv("DISCORD_STAFF_ROLE_IDS", "").split(",") if value.strip().isdigit()}
 DISCORD_OAUTH_SUCCESS_URL = os.getenv("DISCORD_OAUTH_SUCCESS_URL", "https://webstie-pbx0.onrender.com/").strip()
 DISCORD_OAUTH_FAILURE_URL = os.getenv("DISCORD_OAUTH_FAILURE_URL", "https://webstie-pbx0.onrender.com/").strip()
 
@@ -238,7 +235,7 @@ def _oauth_failure(message: str):
 @app.get("/api/auth/discord/start")
 async def discord_oauth_start():
     """Begin Discord OAuth2 authorization-code login."""
-    if not all((DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI, DISCORD_GUILD_ID, DISCORD_BOT_TOKEN, DISCORD_STAFF_ROLE_IDS)):
+    if not all((DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI)):
         return JSONResponse({"error": "Discord login is not configured on the server."}, status_code=503)
     state = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
@@ -249,7 +246,7 @@ async def discord_oauth_start():
 
 @app.get("/api/auth/discord/callback")
 async def discord_oauth_callback(code: str = "", state: str = "", error: str = ""):
-    """Exchange the OAuth code and authorize only Cedar Cove staff members."""
+    """Exchange the OAuth code and authenticate the Discord account; dashboard approval remains separate."""
     if error:
         return _oauth_failure("Discord authorization was cancelled.")
     if not code or not state:
@@ -260,7 +257,7 @@ async def discord_oauth_callback(code: str = "", state: str = "", error: str = "
         state_expiry = state_expiry.replace(tzinfo=timezone.utc)
     if not saved_state or not state_expiry or state_expiry <= datetime.now(timezone.utc):
         return _oauth_failure("Your Discord login expired. Please try again.")
-    if not all((DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI, DISCORD_GUILD_ID, DISCORD_BOT_TOKEN, DISCORD_STAFF_ROLE_IDS)):
+    if not all((DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI)):
         return _oauth_failure("Discord login is not configured on the server.")
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
@@ -282,25 +279,13 @@ async def discord_oauth_callback(code: str = "", state: str = "", error: str = "
             discord_id = str(discord_user.get("id") or "")
             if not discord_id.isdigit():
                 return _oauth_failure("Discord returned an invalid account.")
-            async with session.get(
-                f"https://discord.com/api/v10/guilds/{DISCORD_GUILD_ID}/members/{discord_id}",
-                headers={"Authorization": "Bot " + DISCORD_BOT_TOKEN},
-            ) as member_response:
-                if member_response.status == 404:
-                    return _oauth_failure("Join the Cedar Cove Discord server before signing in.")
-                if member_response.status != 200:
-                    return _oauth_failure("Cedar Cove staff membership could not be checked.")
-                member_data = await member_response.json()
-        member_roles = {str(role_id) for role_id in member_data.get("roles", [])}
-        if not member_roles.intersection(DISCORD_STAFF_ROLE_IDS):
-            return _oauth_failure("Your Discord account does not have a Cedar Cove staff role.")
         username = "discord_" + discord_id
         display_name = (discord_user.get("global_name") or discord_user.get("username") or "Discord User").strip()[:80]
         now = datetime.now(timezone.utc)
         users.update_one(
             {"discordId": discord_id},
-            {"$set": {"discordId": discord_id, "discordUsername": discord_user.get("username", ""), "discordGlobalName": display_name, "username": username, "usernameLower": username.lower(), "firstName": display_name, "whitelisted": True, "dashboardAccessSuspended": False, "lastDiscordLoginAt": now},
-             "$setOnInsert": {"createdAt": now, "authProvider": "discord"}},
+            {"$set": {"discordId": discord_id, "discordUsername": discord_user.get("username", ""), "discordGlobalName": display_name, "username": username, "usernameLower": username.lower(), "firstName": display_name, "lastDiscordLoginAt": now},
+             "$setOnInsert": {"createdAt": now, "authProvider": "discord", "whitelisted": False}},
             upsert=True,
         )
         user = users.find_one({"discordId": discord_id})
