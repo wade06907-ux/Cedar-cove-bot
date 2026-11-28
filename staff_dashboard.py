@@ -3678,11 +3678,11 @@ def setup_staff(bot, get_store, logger):
 
     if not bot.tree.get_command("new-partners"):
         @bot.tree.command(name="new-partners", description="Create and publish a Cedar Cove partner post.")
-        @app_commands.choices(style=[
-            app_commands.Choice(name="Rich embed", value="embed"),
-            app_commands.Choice(name="Plain text", value="plain"),
+        @discord.app_commands.choices(style=[
+            discord.app_commands.Choice(name="Rich embed", value="embed"),
+            discord.app_commands.Choice(name="Plain text", value="plain"),
         ])
-        async def new_partners(interaction: discord.Interaction, style: app_commands.Choice[str]):
+        async def new_partners(interaction: discord.Interaction, style: discord.app_commands.Choice[str]):
             guild = interaction.guild
             if guild is None:
                 return await interaction.response.send_message("Use this command inside a server.", ephemeral=True)
