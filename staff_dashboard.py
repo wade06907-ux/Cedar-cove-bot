@@ -3721,7 +3721,9 @@ class PartnerManageView(discord.ui.View):
         self.posts = [x for x in self.posts if str(x.get("id")) != self.selected_id]
         self.selected_id = None
         if self.posts:
-            self.clear_items()
+            old_select = next((item for item in self.children if isinstance(item, PartnerManageSelect)), None)
+            if old_select:
+                self.remove_item(old_select)
             self.add_item(PartnerManageSelect(self.posts))
             await interaction.response.edit_message(content="Partner listing deleted. Choose another listing:", view=self)
         else:
