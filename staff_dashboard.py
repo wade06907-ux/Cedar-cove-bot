@@ -3620,7 +3620,7 @@ async def _resolve_partner_channel(bot, guild_id):
 
 async def _send_partner_post(channel, post, plain_content=None):
     content = plain_content or f'{post.get("title", "Partner server")}\n{post.get("description", "")}'
-    if post.get("style") == "plain" and post.get("link"):
+    if post.get("style") == "plain" and post.get("link") and post["link"] not in content:
         content += f'\n{post["link"]}'
     embed = None
     if post.get("style") == "embed":
