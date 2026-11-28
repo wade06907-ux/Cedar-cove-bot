@@ -617,10 +617,40 @@ async def _audit_log_reader_loop(bot):
                         name=str(actor) if actor else "Unknown moderator",
                         icon_url=actor.display_avatar.url if actor else (guild.icon.url if guild.icon else None),
                     )
+
+                    # Resolve Discord targets to readable names instead of showing
+                    # discord.Object's raw Python representation in the log.
+                    target_id = getattr(target, "id", None) or getattr(entry, "target_id", None)
+                    target_name = None
+                    target_mention = getattr(target, "mention", None) if target is not None else None
                     if target is not None:
-                        embed.add_field(name="Target", value=f"{target}\\n`{getattr(target, 'id', 'unknown')}`"[:1024], inline=True)
-                    if entry.user_id:
-                        embed.add_field(name="Moderator ID", value=f"`{entry.user_id}`", inline=True)
+                        target_name = (
+                            getattr(target, "display_name", None)
+                            or getattr(target, "name", None)
+                        )
+                    if not target_name and target_id:
+                        resolved = (
+                            guild.get_member(int(target_id))
+                            or guild.get_role(int(target_id))
+                            or guild.get_channel(int(target_id))
+                        )
+                        if resolved is not None:
+                            target_name = getattr(resolved, "display_name", None) or getattr(resolved, "name", None)
+                            target_mention = getattr(resolved, "mention", None)
+                    if target_name or target_id:
+                        target_value = target_mention or target_name or "Unknown target"
+                        if target_id:
+                            target_value += f" (ID: {target_id})"
+                        embed.add_field(name="Target", value=target_value[:1024], inline=False)
+
+                    if actor:
+                        moderator_value = f"{actor.mention} • {actor} (ID: {actor.id})"
+                    elif entry.user_id:
+                        moderator_value = f"Unknown moderator (ID: {entry.user_id})"
+                    else:
+                        moderator_value = "Unknown moderator"
+                    embed.add_field(name="Moderator", value=moderator_value[:1024], inline=False)
+
                     if entry.reason:
                         embed.add_field(name="Reason", value=str(entry.reason)[:1024], inline=False)
 
@@ -642,12 +672,14 @@ async def _audit_log_reader_loop(bot):
                             if before is None and after is None:
                                 continue
                             label = change_labels.get(key, key.replace("_", " ").title() or "Updated")
-                            details.append(f"**{label}:** {str(before)[:350] if before is not None else '—'} → {str(after)[:350] if after is not None else '—'}")
+                            before_text = str(before)[:250] if before is not None else "—"
+                            after_text = str(after)[:250] if after is not None else "—"
+                            details.append(f"**{label}:** {before_text} → {after_text}")
                         role_changes = getattr(changes, "roles", None)
                         if role_changes:
-                            details.append("**Roles:** " + str(role_changes)[:700])
+                            details.append("**Roles:** " + str(role_changes)[:500])
                     if details:
-                        embed.add_field(name="Changes", value="\\n".join(details)[:1024], inline=False)
+                        embed.add_field(name="What changed", value="\\n".join(details)[:1024], inline=False)
                     if guild.icon:
                         embed.set_thumbnail(url=guild.icon.url)
                     embed.set_footer(text=f"{guild.name} • Noxen Logs", icon_url=None)
