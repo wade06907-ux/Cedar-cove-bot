@@ -3534,21 +3534,17 @@ class PartnerPostModal(discord.ui.Modal):
 class PartnerPostPreviewView(discord.ui.View):
     def __init__(self, bot, guild_id: int, post: dict, owner_id: int, plain_content):
         super().__init__(timeout=300)
-        self.bot = bot
-        self.guild_id = guild_id
-        self.post = post
-        self.owner_id = owner_id
-        self.plain_content = plain_content
+        self.bot, self.guild_id, self.post = bot, guild_id, post
+        self.owner_id, self.plain_content = owner_id, plain_content
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+    async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message("Only the person who created this post can use these buttons.", ephemeral=True)
             return False
         return True
 
     async def _state(self):
-        store = self.bot.partner_posts_store
-        state = await store.get(str(self.guild_id), {})
+        state = await self.bot.partner_posts_store.get(str(self.guild_id), {})
         if not isinstance(state, dict):
             state = {}
         state.setdefault("drafts", [])
@@ -3556,77 +3552,181 @@ class PartnerPostPreviewView(discord.ui.View):
         return state
 
     @discord.ui.button(label="Save", style=discord.ButtonStyle.secondary)
-    async def save_listing(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def save_listing(self, interaction, button):
         state = await self._state()
         saved = dict(self.post)
         saved["publishedAt"] = int(time.time())
         saved["savedOnly"] = True
-        state["published"] = [item for item in state["published"] if item.get("id") != saved["id"]]
+        state["drafts"] = [x for x in state["drafts"] if x.get("id") != saved["id"]]
+        state["published"] = [x for x in state["published"] if x.get("id") != saved["id"]]
         state["published"].append(saved)
         await self.bot.partner_posts_store.set(str(self.guild_id), state)
-        for item in self.children:
-            item.disabled = True
+        button.label = "Saved"
+        button.disabled = True
         await interaction.response.edit_message(
-            content="Partner listing saved to the website. No Discord announcement was sent.",
+            content="Partner listing saved to the website. You can still press Send to publish it in Discord.",
             view=self,
         )
-        self.stop()
 
     @discord.ui.button(label="Send", style=discord.ButtonStyle.success)
-    async def send_post(self, interaction: discord.Interaction, button: discord.ui.Button):
-        config = await self.bot.staff_dashboard_store.get(str(self.guild_id), {})
-        settings = ((config.get("modules") or {}).get("partners") or {})
-        channel_id = str(settings.get("channelId") or "")
-        if not channel_id.isdigit():
-            return await interaction.response.send_message(
-                "No partner announcement channel is configured. Set it in Dashboard → Partners first.",
-                ephemeral=True,
-            )
-        guild = self.bot.get_guild(self.guild_id)
-        channel = guild.get_channel(int(channel_id)) if guild else None
-        if channel is None or not hasattr(channel, "send"):
-            return await interaction.response.send_message(
-                "I couldn't find the configured partner channel. Choose it again in the dashboard.",
-                ephemeral=True,
-            )
+    async def send_post(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        channel, channel_id, error = await _resolve_partner_channel(self.bot, self.guild_id)
+        if error:
+            return await interaction.followup.send(error, ephemeral=True)
         try:
-            if self.post["style"] == "embed":
-                embed = discord.Embed(
-                    title=self.post["title"],
-                    description=self.post["description"],
-                    color=discord.Color.from_rgb(30, 75, 48),
-                    url=self.post.get("link") or None,
-                )
-                embed.set_footer(text="Cedar Cove • Community Partners")
-                await channel.send(embed=embed)
-            else:
-                await channel.send(self.plain_content or self.post["description"])
+            await _send_partner_post(channel, self.post, self.plain_content)
         except discord.Forbidden:
-            return await interaction.response.send_message(
-                "I don't have permission to send messages in the configured partner channel.",
-                ephemeral=True,
-            )
-        except discord.HTTPException:
-            return await interaction.response.send_message(
-                "Discord couldn't send that partner post. Please try again.",
-                ephemeral=True,
-            )
-
+            return await interaction.followup.send("I don't have permission to post in the configured partner channel.", ephemeral=True)
+        except discord.HTTPException as exc:
+            return await interaction.followup.send(f"Discord couldn't send that partner post: {exc}", ephemeral=True)
         state = await self._state()
-        state["drafts"] = [item for item in state["drafts"] if item.get("id") != self.post["id"]]
+        state["drafts"] = [x for x in state["drafts"] if x.get("id") != self.post["id"]]
         published = dict(self.post)
-        published["publishedAt"] = int(time.time())
-        published["channelId"] = channel_id
-        state["published"] = [item for item in state["published"] if item.get("id") != published["id"]]
+        published.update({"publishedAt": int(time.time()), "channelId": channel_id, "savedOnly": False})
+        state["published"] = [x for x in state["published"] if x.get("id") != published["id"]]
         state["published"].append(published)
         await self.bot.partner_posts_store.set(str(self.guild_id), state)
         for item in self.children:
             item.disabled = True
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             content=f"Partner post published in {channel.mention}. The website listing will update automatically.",
             view=self,
         )
         self.stop()
+
+
+async def _resolve_partner_channel(bot, guild_id):
+    config = await bot.staff_dashboard_store.get(str(guild_id), {})
+    settings = ((config.get("modules") or {}).get("partners") or {})
+    channel_id = str(settings.get("channelId") or "").strip()
+    if not channel_id.isdigit():
+        return None, "", "No partner announcement channel is configured. Set it in Dashboard → Partners first."
+    guild = bot.get_guild(int(guild_id))
+    if guild is None:
+        return None, channel_id, "I couldn't find the server this partner post belongs to."
+    channel = guild.get_channel(int(channel_id))
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(int(channel_id))
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            channel = None
+    if channel is None or getattr(channel, "guild", None) is None or channel.guild.id != guild.id:
+        return None, channel_id, "I couldn't find the configured partner channel. Re-select it in Dashboard → Partners and save again."
+    if not isinstance(channel, (discord.TextChannel, discord.ForumChannel)):
+        return None, channel_id, "The configured destination must be a text or forum channel."
+    return channel, channel_id, None
+
+
+async def _send_partner_post(channel, post, plain_content=None):
+    content = plain_content or f'{post.get("title", "Partner server")}\n{post.get("description", "")}'
+    if post.get("style") == "plain" and post.get("link"):
+        content += f'\n{post["link"]}'
+    embed = None
+    if post.get("style") == "embed":
+        embed = discord.Embed(
+            title=post.get("title") or "Partner server",
+            description=post.get("description") or "",
+            color=discord.Color.from_rgb(30, 75, 48),
+            url=post.get("link") or None,
+        )
+        embed.set_footer(text="Cedar Cove • Community Partners")
+    if isinstance(channel, discord.ForumChannel):
+        if embed:
+            await channel.create_thread(name=(post.get("title") or "Partner server")[:100], embeds=[embed])
+        else:
+            await channel.create_thread(name=(post.get("title") or "Partner server")[:100], content=content[:2000])
+    elif embed:
+        await channel.send(embed=embed)
+    else:
+        await channel.send(content[:2000])
+
+
+class PartnerManageSelect(discord.ui.Select):
+    def __init__(self, posts):
+        options = []
+        for post in posts[:25]:
+            state = "Saved — not sent" if post.get("savedOnly") else "Sent"
+            options.append(discord.SelectOption(
+                label=str(post.get("title") or "Untitled partner")[:100],
+                value=str(post.get("id")),
+                description=(state + " • " + str(post.get("description") or ""))[:100],
+            ))
+        super().__init__(placeholder="Choose a partner listing…", min_values=1, max_values=1, options=options)
+
+    async def callback(self, interaction):
+        view = self.view
+        view.selected_id = self.values[0]
+        post = next((x for x in view.posts if str(x.get("id")) == view.selected_id), None)
+        if not post:
+            return await interaction.response.send_message("That partner listing could not be found. Run /partners list again.", ephemeral=True)
+        state = "Saved — not sent to Discord" if post.get("savedOnly") else "Already sent to Discord"
+        await interaction.response.edit_message(
+            content=f'**{post.get("title", "Partner server")}**\n{post.get("description", "")}\n\nStatus: {state}',
+            view=view,
+        )
+
+
+class PartnerManageView(discord.ui.View):
+    def __init__(self, bot, guild_id, owner_id, posts):
+        super().__init__(timeout=300)
+        self.bot, self.guild_id, self.owner_id = bot, guild_id, owner_id
+        self.posts, self.selected_id = posts, None
+        self.add_item(PartnerManageSelect(posts))
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("Only the person who opened this partner list can manage it.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Send", style=discord.ButtonStyle.success, row=1)
+    async def send_saved(self, interaction, button):
+        if not self.selected_id:
+            return await interaction.response.send_message("Choose a partner from the dropdown first.", ephemeral=True)
+        state = await self.bot.partner_posts_store.get(str(self.guild_id), {})
+        published = state.get("published", []) if isinstance(state, dict) else []
+        post = next((x for x in published if str(x.get("id")) == self.selected_id), None)
+        if not post:
+            return await interaction.response.send_message("That saved partner listing no longer exists.", ephemeral=True)
+        if not post.get("savedOnly"):
+            return await interaction.response.send_message("That partner has already been sent to Discord.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        channel, channel_id, error = await _resolve_partner_channel(self.bot, self.guild_id)
+        if error:
+            return await interaction.followup.send(error, ephemeral=True)
+        try:
+            await _send_partner_post(channel, post)
+        except discord.Forbidden:
+            return await interaction.followup.send("I don't have permission to post in the configured partner channel.", ephemeral=True)
+        except discord.HTTPException as exc:
+            return await interaction.followup.send(f"Discord couldn't send that partner post: {exc}", ephemeral=True)
+        post.update({"savedOnly": False, "channelId": channel_id, "publishedAt": int(time.time())})
+        await self.bot.partner_posts_store.set(str(self.guild_id), state)
+        await interaction.followup.send(f'**{post.get("title", "Partner server")}** was sent to {channel.mention}.', ephemeral=True)
+
+    @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger, row=1)
+    async def delete_saved(self, interaction, button):
+        if not self.selected_id:
+            return await interaction.response.send_message("Choose a partner from the dropdown first.", ephemeral=True)
+        state = await self.bot.partner_posts_store.get(str(self.guild_id), {})
+        if not isinstance(state, dict):
+            state = {}
+        before = len(state.get("published", [])) + len(state.get("drafts", []))
+        state["published"] = [x for x in state.get("published", []) if str(x.get("id")) != self.selected_id]
+        state["drafts"] = [x for x in state.get("drafts", []) if str(x.get("id")) != self.selected_id]
+        if before == len(state["published"]) + len(state["drafts"]):
+            return await interaction.response.send_message("That partner listing was already deleted.", ephemeral=True)
+        await self.bot.partner_posts_store.set(str(self.guild_id), state)
+        self.posts = [x for x in self.posts if str(x.get("id")) != self.selected_id]
+        self.selected_id = None
+        if self.posts:
+            self.clear_items()
+            self.add_item(PartnerManageSelect(self.posts))
+            await interaction.response.edit_message(content="Partner listing deleted. Choose another listing:", view=self)
+        else:
+            await interaction.response.edit_message(content="Partner listing deleted. There are no saved partner listings left.", view=None)
+            self.stop()
 
 
 async def public_partners(request):
@@ -3708,3 +3808,36 @@ def setup_staff(bot, get_store, logger):
                     ephemeral=True,
                 )
             await interaction.response.send_modal(PartnerPostModal(bot, guild.id, style.value))
+
+        partners_group = discord.app_commands.Group(name="partners", description="Manage Cedar Cove partner listings")
+
+        @partners_group.command(name="list", description="Choose a saved partner listing to send or delete.")
+        async def partners_list(interaction: discord.Interaction):
+            guild = interaction.guild
+            if guild is None:
+                return await interaction.response.send_message("Use this command inside a server.", ephemeral=True)
+            config = await bot.staff_dashboard_store.get(str(guild.id), {})
+            ladder = (((config.get("modules") or {}).get("staff_ladder") or {}).get("items") or [])
+            ladder_role_ids = {str(x.get("roleId")) for x in ladder if isinstance(x, dict) and str(x.get("roleId") or "").isdigit()}
+            is_manager = (
+                guild.owner_id == interaction.user.id
+                or interaction.user.guild_permissions.administrator
+                or interaction.user.guild_permissions.manage_guild
+                or any(str(role.id) in ladder_role_ids or re.sub(r"[^a-z0-9]+", " ", role.name.casefold()).strip() in {"owner", "co owner", "admin", "administrator"} for role in getattr(interaction.user, "roles", []))
+            )
+            if not is_manager:
+                return await interaction.response.send_message("Only server management or configured staff can manage partner posts.", ephemeral=True)
+            state = await bot.partner_posts_store.get(str(guild.id), {})
+            posts = []
+            if isinstance(state, dict):
+                posts = [x for x in (state.get("published", []) + state.get("drafts", [])) if isinstance(x, dict) and x.get("id")]
+            if not posts:
+                return await interaction.response.send_message("There are no saved partner listings yet. Use /new-partners to create one.", ephemeral=True)
+            view = PartnerManageView(bot, guild.id, interaction.user.id, posts)
+            await interaction.response.send_message(
+                "Choose a partner listing below. **Send** publishes a saved-but-unsent listing; **Delete** removes all saved records for that listing.",
+                view=view,
+                ephemeral=True,
+            )
+
+        bot.tree.add_command(partners_group)
