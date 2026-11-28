@@ -9,13 +9,14 @@ from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import urlencode, quote
 
 import bcrypt
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, RedirectResponse
 from pydantic import BaseModel
 from pymongo import ASCENDING, MongoClient
 from pymongo.errors import DuplicateKeyError
@@ -56,6 +57,17 @@ client = MongoClient(MONGODB_URI)
 db = client.get_default_database("authdb")
 users = db["users"]        # {firstName,lastName,username,email,usernameLower,emailLower,passwordHash,createdAt}
 sessions = db["sessions"]  # {_id: sha256(cookie token), userId, createdAt, lastActivityAt, expiresAt, absoluteExpiresAt}
+oauth_states = db["discord_oauth_states"]
+oauth_handoffs = db["discord_oauth_handoffs"]
+
+DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "").strip()
+DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
+DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", "").strip()
+DISCORD_GUILD_ID = os.getenv("DISCORD_GUILD_ID", "").strip()
+DISCORD_BOT_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
+DISCORD_STAFF_ROLE_IDS = {value.strip() for value in os.getenv("DISCORD_STAFF_ROLE_IDS", "").split(",") if value.strip().isdigit()}
+DISCORD_OAUTH_SUCCESS_URL = os.getenv("DISCORD_OAUTH_SUCCESS_URL", "https://joincedarcove.com/").strip()
+DISCORD_OAUTH_FAILURE_URL = os.getenv("DISCORD_OAUTH_FAILURE_URL", "https://joincedarcove.com/").strip()
 
 
 @asynccontextmanager
@@ -67,6 +79,8 @@ async def lifespan(app: FastAPI):
     users.create_index([("emailLower", ASCENDING)], unique=True, partialFilterExpression={"emailLower": {"$type": "string"}})
     users.create_index([("discordId", ASCENDING)], unique=True, sparse=True)
     sessions.create_index([("expiresAt", ASCENDING)], expireAfterSeconds=0)  # Mongo auto-deletes expired keys
+    oauth_states.create_index([("expiresAt", ASCENDING)], expireAfterSeconds=0)
+    oauth_handoffs.create_index([("expiresAt", ASCENDING)], expireAfterSeconds=0)
     yield
 
 
@@ -212,6 +226,117 @@ class SignupRequest(BaseModel):
 def health():
     """Public endpoint for uptime monitors (UptimeBot). Not rate limited, touches no data."""
     return {"status": "up"}
+
+
+
+def _oauth_failure(message: str):
+    separator = "&" if "?" in DISCORD_OAUTH_FAILURE_URL else "?"
+    return RedirectResponse(DISCORD_OAUTH_FAILURE_URL + separator + "discord_error=" + quote(message[:180]), status_code=302)
+
+
+@app.get("/api/auth/discord/start")
+async def discord_oauth_start():
+    """Begin Discord OAuth2 authorization-code login."""
+    if not all((DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI, DISCORD_GUILD_ID, DISCORD_BOT_TOKEN, DISCORD_STAFF_ROLE_IDS)):
+        return JSONResponse({"error": "Discord login is not configured on the server."}, status_code=503)
+    state = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    oauth_states.insert_one({"_id": state, "createdAt": now, "expiresAt": now + timedelta(minutes=10)})
+    params = urlencode({"client_id": DISCORD_CLIENT_ID, "response_type": "code", "redirect_uri": DISCORD_REDIRECT_URI, "scope": "identify", "state": state})
+    return RedirectResponse("https://discord.com/oauth2/authorize?" + params, status_code=302)
+
+
+@app.get("/api/auth/discord/callback")
+async def discord_oauth_callback(code: str = "", state: str = "", error: str = ""):
+    """Exchange the OAuth code and authorize only Cedar Cove staff members."""
+    if error:
+        return _oauth_failure("Discord authorization was cancelled.")
+    if not code or not state:
+        return _oauth_failure("Discord did not return a valid login response.")
+    saved_state = oauth_states.find_one_and_delete({"_id": state})
+    if not saved_state or saved_state.get("expiresAt", datetime.min.replace(tzinfo=timezone.utc)) <= datetime.now(timezone.utc):
+        return _oauth_failure("Your Discord login expired. Please try again.")
+    if not all((DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI, DISCORD_GUILD_ID, DISCORD_BOT_TOKEN, DISCORD_STAFF_ROLE_IDS)):
+        return _oauth_failure("Discord login is not configured on the server.")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            async with session.post(
+                "https://discord.com/api/v10/oauth2/token",
+                data={"client_id": DISCORD_CLIENT_ID, "client_secret": DISCORD_CLIENT_SECRET, "grant_type": "authorization_code", "code": code, "redirect_uri": DISCORD_REDIRECT_URI},
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            ) as token_response:
+                if token_response.status != 200:
+                    return _oauth_failure("Discord could not complete the sign-in.")
+                token_data = await token_response.json()
+            access_token = token_data.get("access_token")
+            if not access_token:
+                return _oauth_failure("Discord did not provide an access token.")
+            async with session.get("https://discord.com/api/v10/users/@me", headers={"Authorization": "Bearer " + access_token}) as user_response:
+                if user_response.status != 200:
+                    return _oauth_failure("Discord could not verify your account.")
+                discord_user = await user_response.json()
+            discord_id = str(discord_user.get("id") or "")
+            if not discord_id.isdigit():
+                return _oauth_failure("Discord returned an invalid account.")
+            async with session.get(
+                f"https://discord.com/api/v10/guilds/{DISCORD_GUILD_ID}/members/{discord_id}",
+                headers={"Authorization": "Bot " + DISCORD_BOT_TOKEN},
+            ) as member_response:
+                if member_response.status == 404:
+                    return _oauth_failure("Join the Cedar Cove Discord server before signing in.")
+                if member_response.status != 200:
+                    return _oauth_failure("Cedar Cove staff membership could not be checked.")
+                member_data = await member_response.json()
+        member_roles = {str(role_id) for role_id in member_data.get("roles", [])}
+        if not member_roles.intersection(DISCORD_STAFF_ROLE_IDS):
+            return _oauth_failure("Your Discord account does not have a Cedar Cove staff role.")
+        username = "discord_" + discord_id
+        display_name = (discord_user.get("global_name") or discord_user.get("username") or "Discord User").strip()[:80]
+        now = datetime.now(timezone.utc)
+        users.update_one(
+            {"discordId": discord_id},
+            {"$set": {"discordId": discord_id, "discordUsername": discord_user.get("username", ""), "discordGlobalName": display_name, "username": username, "usernameLower": username.lower(), "firstName": display_name, "whitelisted": True, "dashboardAccessSuspended": False, "lastDiscordLoginAt": now},
+             "$setOnInsert": {"createdAt": now, "authProvider": "discord"}},
+            upsert=True,
+        )
+        user = users.find_one({"discordId": discord_id})
+        if not user:
+            return _oauth_failure("Your dashboard account could not be created.")
+        session_key = secrets.token_urlsafe(32)
+        sessions.insert_one({
+            "_id": sha256(session_key), "userId": user["_id"], "discordId": discord_id, "username": username,
+            "createdAt": now, "lastActivityAt": now, "expiresAt": now + timedelta(days=SESSION_IDLE_DAYS),
+            "absoluteExpiresAt": now + timedelta(days=SESSION_ABSOLUTE_DAYS), "status": "active", "authProvider": "discord",
+        })
+        ticket = secrets.token_urlsafe(32)
+        oauth_handoffs.insert_one({"_id": sha256(ticket), "sessionKey": session_key, "createdAt": now, "expiresAt": now + timedelta(minutes=2)})
+        separator = "&" if "?" in DISCORD_OAUTH_SUCCESS_URL else "?"
+        return RedirectResponse(DISCORD_OAUTH_SUCCESS_URL + separator + "discord_ticket=" + quote(ticket), status_code=302)
+    except Exception:
+        logging.getLogger("verification.discord_oauth").exception("Discord OAuth callback failed")
+        return _oauth_failure("Discord sign-in failed. Please try again.")
+
+
+class DiscordHandoffRequest(BaseModel):
+    ticket: str = ""
+
+
+@app.post("/api/auth/discord/complete")
+def discord_oauth_complete(body: DiscordHandoffRequest):
+    """Complete the top-level OAuth redirect in the website's cookie partition."""
+    ticket = body.ticket.strip()
+    if not ticket or len(ticket) > 200:
+        return JSONResponse({"error": "Your Discord login link is invalid."}, status_code=400)
+    handoff = oauth_handoffs.find_one_and_delete({"_id": sha256(ticket)})
+    if not handoff or handoff.get("expiresAt", datetime.min.replace(tzinfo=timezone.utc)) <= datetime.now(timezone.utc):
+        return JSONResponse({"error": "Your Discord login expired. Please try again."}, status_code=401)
+    session_key = handoff.get("sessionKey", "")
+    if not session_key:
+        return JSONResponse({"error": "Your Discord login could not be completed."}, status_code=401)
+    response = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+    response.set_cookie(key=SESSION_COOKIE_NAME, value=session_key, max_age=SESSION_ABSOLUTE_DAYS * 24 * 60 * 60, httponly=True, secure=SESSION_COOKIE_SECURE, samesite=SESSION_COOKIE_SAMESITE, path="/")
+    response.headers["set-cookie"] += "; Partitioned"
+    return response
 
 
 @app.post("/api/auth/lookup")
