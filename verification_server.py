@@ -255,7 +255,10 @@ async def discord_oauth_callback(code: str = "", state: str = "", error: str = "
     if not code or not state:
         return _oauth_failure("Discord did not return a valid login response.")
     saved_state = oauth_states.find_one_and_delete({"_id": state})
-    if not saved_state or saved_state.get("expiresAt", datetime.min.replace(tzinfo=timezone.utc)) <= datetime.now(timezone.utc):
+    state_expiry = saved_state.get("expiresAt") if saved_state else None
+    if state_expiry and state_expiry.tzinfo is None:
+        state_expiry = state_expiry.replace(tzinfo=timezone.utc)
+    if not saved_state or not state_expiry or state_expiry <= datetime.now(timezone.utc):
         return _oauth_failure("Your Discord login expired. Please try again.")
     if not all((DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI, DISCORD_GUILD_ID, DISCORD_BOT_TOKEN, DISCORD_STAFF_ROLE_IDS)):
         return _oauth_failure("Discord login is not configured on the server.")
@@ -329,7 +332,10 @@ def discord_oauth_complete(body: DiscordHandoffRequest):
     if not ticket or len(ticket) > 200:
         return JSONResponse({"error": "Your Discord login link is invalid."}, status_code=400)
     handoff = oauth_handoffs.find_one_and_delete({"_id": sha256(ticket)})
-    if not handoff or handoff.get("expiresAt", datetime.min.replace(tzinfo=timezone.utc)) <= datetime.now(timezone.utc):
+    handoff_expiry = handoff.get("expiresAt") if handoff else None
+    if handoff_expiry and handoff_expiry.tzinfo is None:
+        handoff_expiry = handoff_expiry.replace(tzinfo=timezone.utc)
+    if not handoff or not handoff_expiry or handoff_expiry <= datetime.now(timezone.utc):
         return JSONResponse({"error": "Your Discord login expired. Please try again."}, status_code=401)
     session_key = handoff.get("sessionKey", "")
     if not session_key:
