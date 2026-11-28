@@ -823,9 +823,12 @@ async def _log_event(guild, event_key, title, description):
         'moderationActions': ('⚖️', discord.Color.orange()),
     }
     emoji, color = event_styles.get(event_key, ('📋', discord.Color.blurple()))
+
+    # Give every event-based log the same compact, mobile-friendly layout.
+    # Some older listeners pass literal "\\n" sequences, so normalize both forms.
+    clean_description = str(description or "").replace("\\\\n", "\\n").replace("\\r", "")
     embed = discord.Embed(
-        title=f'{emoji}  {title}',
-        description=str(description)[:4000],
+        title=f"{emoji} {str(title).strip()}",
         color=color,
         timestamp=discord.utils.utcnow(),
     )
@@ -833,7 +836,30 @@ async def _log_event(guild, event_key, title, description):
         embed.set_author(name=guild.name, icon_url=guild.icon.url)
     else:
         embed.set_author(name=guild.name)
-    embed.set_footer(text='Noxen • Server Logs')
+
+    hidden_id_labels = {"message id", "channel id", "role id", "member id", "user id"}
+    for raw_line in clean_description.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if ":" in line:
+            label, value = line.split(":", 1)
+            label = label.strip().strip("*")
+            value = value.strip()
+        else:
+            label, value = "Details", line
+        if label.casefold() in hidden_id_labels:
+            continue
+        # Remove noisy numeric IDs appended to names, while keeping useful names.
+        value = re.sub(r"\\s*\\(\\d{15,22}\\)", "", value)
+        value = value.strip() or "—"
+        if len(value) > 1000:
+            value = value[:997] + "..."
+        embed.add_field(name=label[:256] or "Details", value=value, inline=False)
+
+    if not embed.fields:
+        embed.description = "No additional details."
+    embed.set_footer(text=f"{guild.name} • Noxen Logs")
     try:
         await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
         logger.info('Audit event delivered: guild=%s event=%s channel=%s', guild.id, event_key, channel.id)
