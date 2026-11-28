@@ -66,7 +66,7 @@ oauth_handoffs = db["discord_oauth_handoffs"]
 DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "").strip()
 DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
 DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", "").strip()
-DISCORD_OAUTH_SUCCESS_URL = os.getenv("DISCORD_OAUTH_SUCCESS_URL", "https://webstie-pbx0.onrender.com/").strip()
+DISCORD_OAUTH_SUCCESS_URL = os.getenv("DISCORD_OAUTH_SUCCESS_URL", "https://webstie-pbx0.onrender.com/servers.html").strip()
 DISCORD_OAUTH_FAILURE_URL = os.getenv("DISCORD_OAUTH_FAILURE_URL", "https://webstie-pbx0.onrender.com/").strip()
 
 
@@ -346,7 +346,9 @@ def discord_shared_servers(request: Request):
     is_primary_owner = str(user.get("username", "")).casefold() == "glitchstorm7320"
     if not user.get("whitelisted", False) and not is_primary_owner:
         return JSONResponse({"error": "Your dashboard access is waiting for approval.", "pending": True}, status_code=403, headers={"Cache-Control": "no-store"})
-    return JSONResponse({"servers": user.get("sharedServers", []), "updatedAt": user.get("sharedServersUpdatedAt")}, headers={"Cache-Control": "no-store"})
+    current_bot_guild_ids = {str(item["_id"]) for item in bot_guilds.find({}, {"_id": 1})}
+    shared_servers = [server for server in user.get("sharedServers", []) if str(server.get("id", "")) in current_bot_guild_ids]
+    return JSONResponse({"servers": shared_servers, "updatedAt": user.get("sharedServersUpdatedAt")}, headers={"Cache-Control": "no-store"})
 
 
 class DiscordHandoffRequest(BaseModel):
