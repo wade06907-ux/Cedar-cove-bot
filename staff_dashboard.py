@@ -851,7 +851,7 @@ async def _log_event(guild, event_key, title, description):
         if label.casefold() in hidden_id_labels:
             continue
         # Remove noisy numeric IDs appended to names, while keeping useful names.
-        value = re.sub(r"\\s*\\(\\d{15,22}\\)", "", value)
+        value = re.sub(r"\s*\(\d{15,22}\)", "", value)
         value = value.strip() or "—"
         if len(value) > 1000:
             value = value[:997] + "..."
