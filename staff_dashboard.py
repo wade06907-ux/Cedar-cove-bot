@@ -595,7 +595,7 @@ async def _audit_log_reader_loop(bot):
                     if not perms or not perms.view_channel or not perms.send_messages or not perms.embed_links:
                         continue
                     emoji, color = action_styles.get(action_key, ("📋", discord.Color.blurple()))
-                    action = str(entry.action).replace("_", " ").title()
+                    action = action_key.replace("_", " ").title()
                     actor = entry.user
                     try:
                         # Some Discord audit entries (notably malformed role entries)
@@ -647,17 +647,17 @@ async def _audit_log_reader_loop(bot):
                             target_mention = getattr(resolved, "mention", None)
                     if target_name or target_id:
                         target_value = target_mention or target_name or "Unknown target"
-                        if target_id:
+                        if not target_mention and not target_name and target_id:
                             target_value += f" (ID: {target_id})"
                         embed.add_field(name="Target", value=target_value[:1024], inline=False)
 
                     if actor:
-                        moderator_value = f"{actor.mention} • {actor} (ID: {actor.id})"
+                        moderator_value = actor.mention
                     elif entry.user_id:
                         moderator_value = f"Unknown moderator (ID: {entry.user_id})"
                     else:
                         moderator_value = "Unknown moderator"
-                    embed.add_field(name="Moderator", value=moderator_value[:1024], inline=False)
+                    embed.add_field(name="By", value=moderator_value[:1024], inline=False)
 
                     if entry.reason:
                         embed.add_field(name="Reason", value=str(entry.reason)[:1024], inline=False)
@@ -687,8 +687,6 @@ async def _audit_log_reader_loop(bot):
                             details.append("**Roles:** " + str(role_changes)[:500])
                     if details:
                         embed.add_field(name="What changed", value="\\n".join(details)[:1024], inline=False)
-                    if guild.icon:
-                        embed.set_thumbnail(url=guild.icon.url)
                     embed.set_footer(text=f"{guild.name} • Noxen Logs", icon_url=None)
                     try:
                         await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
