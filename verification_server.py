@@ -67,8 +67,8 @@ DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", "").strip()
 DISCORD_GUILD_ID = os.getenv("DISCORD_GUILD_ID", "").strip()
 DISCORD_BOT_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 DISCORD_STAFF_ROLE_IDS = {value.strip() for value in os.getenv("DISCORD_STAFF_ROLE_IDS", "").split(",") if value.strip().isdigit()}
-DISCORD_OAUTH_SUCCESS_URL = os.getenv("DISCORD_OAUTH_SUCCESS_URL", "https://joincedarcove.com/").strip()
-DISCORD_OAUTH_FAILURE_URL = os.getenv("DISCORD_OAUTH_FAILURE_URL", "https://joincedarcove.com/").strip()
+DISCORD_OAUTH_SUCCESS_URL = os.getenv("DISCORD_OAUTH_SUCCESS_URL", "https://webstie-pbx0.onrender.com/").strip()
+DISCORD_OAUTH_FAILURE_URL = os.getenv("DISCORD_OAUTH_FAILURE_URL", "https://webstie-pbx0.onrender.com/").strip()
 
 
 @asynccontextmanager
