@@ -56,6 +56,8 @@ PASSWORD_MESSAGE = "Password must be 10-64 characters with an uppercase letter, 
 # ---------------------------------------------------------------- database
 client = MongoClient(MONGODB_URI)
 db = client.get_default_database("authdb")
+# The bot maintains its live guild list in its own configured database.
+bot_guilds = client[os.getenv("MONGODB_DATABASE", "cedar_cove").strip() or "cedar_cove"]["dashboard_bot_guilds"]
 users = db["users"]        # {firstName,lastName,username,email,usernameLower,emailLower,passwordHash,createdAt}
 sessions = db["sessions"]  # {_id: sha256(cookie token), userId, createdAt, lastActivityAt, expiresAt, absoluteExpiresAt}
 oauth_states = db["discord_oauth_states"]
@@ -198,7 +200,7 @@ async def rate_limit(request: Request, call_next):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=DASHBOARD_ALLOWED_ORIGINS,
-    allow_methods=["POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "X-Requested-With", "Authorization"],
     allow_credentials=True,
     max_age=3600,
@@ -240,7 +242,7 @@ async def discord_oauth_start():
     state = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     oauth_states.insert_one({"_id": state, "createdAt": now, "expiresAt": now + timedelta(minutes=10)})
-    params = urlencode({"client_id": DISCORD_CLIENT_ID, "response_type": "code", "redirect_uri": DISCORD_REDIRECT_URI, "scope": "identify", "state": state})
+    params = urlencode({"client_id": DISCORD_CLIENT_ID, "response_type": "code", "redirect_uri": DISCORD_REDIRECT_URI, "scope": "identify guilds", "state": state})
     return RedirectResponse("https://discord.com/oauth2/authorize?" + params, status_code=302)
 
 
@@ -276,6 +278,17 @@ async def discord_oauth_callback(code: str = "", state: str = "", error: str = "
                 if user_response.status != 200:
                     return _oauth_failure("Discord could not verify your account.")
                 discord_user = await user_response.json()
+            async with session.get("https://discord.com/api/v10/users/@me/guilds", headers={"Authorization": "Bearer " + access_token}) as guild_response:
+                if guild_response.status != 200:
+                    return _oauth_failure("Discord could not load your server list. Please sign in again.")
+                user_guilds = await guild_response.json()
+            bot_guild_ids = {str(item["_id"]) for item in bot_guilds.find({}, {"_id": 1})}
+            shared_servers = [
+                {"id": str(guild.get("id")), "name": str(guild.get("name") or "Unnamed server"), "icon": guild.get("icon")}
+                for guild in user_guilds
+                if str(guild.get("id") or "") in bot_guild_ids
+            ]
+            shared_servers.sort(key=lambda item: item["name"].casefold())
             discord_id = str(discord_user.get("id") or "")
             if not discord_id.isdigit():
                 return _oauth_failure("Discord returned an invalid account.")
@@ -284,7 +297,7 @@ async def discord_oauth_callback(code: str = "", state: str = "", error: str = "
         now = datetime.now(timezone.utc)
         users.update_one(
             {"discordId": discord_id},
-            {"$set": {"discordId": discord_id, "discordUsername": discord_user.get("username", ""), "discordGlobalName": display_name, "username": username, "usernameLower": username.lower(), "firstName": display_name, "lastDiscordLoginAt": now},
+            {"$set": {"discordId": discord_id, "discordUsername": discord_user.get("username", ""), "discordGlobalName": display_name, "username": username, "usernameLower": username.lower(), "firstName": display_name, "lastDiscordLoginAt": now, "sharedServers": shared_servers, "sharedServersUpdatedAt": now},
              "$setOnInsert": {"createdAt": now, "authProvider": "discord", "whitelisted": False}},
             upsert=True,
         )
@@ -304,6 +317,36 @@ async def discord_oauth_callback(code: str = "", state: str = "", error: str = "
     except Exception:
         logging.getLogger("verification.discord_oauth").exception("Discord OAuth callback failed")
         return _oauth_failure("Discord sign-in failed. Please try again.")
+
+
+@app.get("/api/auth/servers")
+def discord_shared_servers(request: Request):
+    """Return the signed-in user's servers that are also currently joined by this bot."""
+    session_key = request.cookies.get(SESSION_COOKIE_NAME)
+    if not session_key:
+        return JSONResponse({"error": "Sign in again to view your servers."}, status_code=401, headers={"Cache-Control": "no-store"})
+    sess = sessions.find_one({"_id": sha256(session_key), "status": "active"})
+    if not sess:
+        return JSONResponse({"error": "Your session has expired. Please sign in again."}, status_code=401, headers={"Cache-Control": "no-store"})
+    now = datetime.now(timezone.utc)
+    expires = sess.get("expiresAt")
+    if expires and expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    absolute_expires = sess.get("absoluteExpiresAt", sess.get("createdAt", now) + timedelta(days=SESSION_ABSOLUTE_DAYS))
+    if absolute_expires and absolute_expires.tzinfo is None:
+        absolute_expires = absolute_expires.replace(tzinfo=timezone.utc)
+    if not expires or expires <= now or absolute_expires <= now:
+        sessions.delete_one({"_id": sess["_id"]})
+        return JSONResponse({"error": "Your session has expired. Please sign in again."}, status_code=401, headers={"Cache-Control": "no-store"})
+    user = users.find_one({"_id": sess.get("userId")}, {"discordId": 1, "whitelisted": 1, "username": 1, "sharedServers": 1})
+    if not user and sess.get("discordId"):
+        user = users.find_one({"discordId": sess["discordId"]}, {"discordId": 1, "whitelisted": 1, "username": 1, "sharedServers": 1})
+    if not user:
+        return JSONResponse({"error": "Your account could not be found."}, status_code=401, headers={"Cache-Control": "no-store"})
+    is_primary_owner = str(user.get("username", "")).casefold() == "glitchstorm7320"
+    if not user.get("whitelisted", False) and not is_primary_owner:
+        return JSONResponse({"error": "Your dashboard access is waiting for approval.", "pending": True}, status_code=403, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"servers": user.get("sharedServers", []), "updatedAt": user.get("sharedServersUpdatedAt")}, headers={"Cache-Control": "no-store"})
 
 
 class DiscordHandoffRequest(BaseModel):
