@@ -657,44 +657,57 @@ async def _audit_log_reader_loop(bot):
                         logger.warning("Audit delivery failed: guild=%s channel=%s entry=%s error=%s", guild.id, channel.id, entry.id, exc)
                         break
 
-                    # Forward audit logs to connected servers using their configured
-                    # log channel, or a clearly named logs channel as a safe fallback.
-                    role_storage = getattr(bot, "role_connections_storage", None)
-                    if role_storage is not None:
+                    # Forward the log embed through the actual /connect channel link.
+                    # /connect stores one-way channel routes in cross_server_channel_links;
+                    # guild role links are unrelated to channel message forwarding.
+                    channel_links = getattr(bot, "cross_server_channel_links", None)
+                    if channel_links is not None:
                         try:
-                            links = await role_storage.get_guild_links(guild.id)
+                            links = await channel_links.find({
+                                "source_channel_id": channel.id,
+                                "source_guild_id": guild.id,
+                                "enabled": True,
+                            }).to_list(length=100)
                             for link in links:
-                                if not link.get("enabled", True):
-                                    continue
-                                other_id = link.get("guild_b_id") if link.get("guild_a_id") == guild.id else link.get("guild_a_id")
-                                other_guild = bot.get_guild(int(other_id)) if other_id else None
-                                if other_guild is None:
-                                    continue
-                                destination_settings = await _dashboard_module(bot, other_guild.id, "logging")
-                                destination_events = destination_settings.get("events") if isinstance(destination_settings.get("events"), dict) else {}
-                                destination_event = destination_events.get(event_key) if event_key and isinstance(destination_events.get(event_key), dict) else {}
-                                destination_channel_id = str(
-                                    destination_event.get("channelId")
-                                    or (destination_settings.get(event_key + "ChannelId") if event_key else "")
-                                    or destination_settings.get("channelId")
-                                    or destination_settings.get("logChannelId")
-                                    or ""
-                                )
-                                destination = other_guild.get_channel(int(destination_channel_id)) if destination_channel_id.isdigit() else None
+                                destination_id = int(link.get("target_channel_id") or 0)
+                                destination = bot.get_channel(destination_id)
+                                if destination is None and destination_id:
+                                    try:
+                                        destination = await bot.fetch_channel(destination_id)
+                                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                                        logger.warning(
+                                            "Connected log destination unavailable: source_guild=%s source_channel=%s destination_channel=%s",
+                                            guild.id, channel.id, destination_id,
+                                        )
+                                        continue
                                 if not isinstance(destination, discord.TextChannel):
-                                    destination = next((c for c in other_guild.text_channels if c.name.lower() in {"logs", "audit-logs", "server-logs", "mod-logs"}), None)
-                                destination_me = other_guild.me
-                                if not isinstance(destination, discord.TextChannel) or destination_me is None:
+                                    continue
+                                destination_guild = destination.guild
+                                destination_me = destination_guild.me
+                                if destination_me is None:
                                     continue
                                 destination_perms = destination.permissions_for(destination_me)
                                 if not (destination_perms.view_channel and destination_perms.send_messages and destination_perms.embed_links):
-                                    logger.warning("Cross-server audit log destination lacks permissions: guild=%s channel=%s", other_guild.id, destination.id)
+                                    logger.warning(
+                                        "Connected log destination lacks permissions: guild=%s channel=%s",
+                                        destination_guild.id, destination.id,
+                                    )
                                     continue
                                 forwarded = embed.copy()
                                 forwarded.set_footer(text=f"Forwarded from {guild.name} • Noxen Logs")
-                                await destination.send(embed=forwarded, allowed_mentions=discord.AllowedMentions.none())
+                                await destination.send(
+                                    embed=forwarded,
+                                    allowed_mentions=discord.AllowedMentions.none(),
+                                )
+                                logger.info(
+                                    "Forwarded audit log: source_guild=%s source_channel=%s destination_guild=%s destination_channel=%s entry=%s",
+                                    guild.id, channel.id, destination_guild.id, destination.id, entry.id,
+                                )
                         except Exception:
-                            logger.exception("Cross-server audit log forwarding failed for guild=%s entry=%s", guild.id, entry.id)
+                            logger.exception(
+                                "Connected-channel audit forwarding failed: guild=%s channel=%s entry=%s",
+                                guild.id, channel.id, entry.id,
+                            )
 
                     if cursors:
                         await cursors.set(cursor_key, str(entry.id))
