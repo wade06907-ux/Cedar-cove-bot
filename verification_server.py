@@ -241,8 +241,8 @@ async def discord_oauth_start():
         return JSONResponse({"error": "Discord login is not configured on the server."}, status_code=503)
     state = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
-    oauth_states.insert_one({"_id": state, "createdAt": now, "expiresAt": now + timedelta(minutes=10)})
-    params = urlencode({"client_id": DISCORD_CLIENT_ID, "response_type": "code", "redirect_uri": DISCORD_REDIRECT_URI, "scope": "identify guilds", "state": state})
+    oauth_states.insert_one({"_id": state, "createdAt": now, "expiresAt": now + timedelta(minutes=10), "prompt": "none"})
+    params = urlencode({"client_id": DISCORD_CLIENT_ID, "response_type": "code", "redirect_uri": DISCORD_REDIRECT_URI, "scope": "identify guilds", "state": state, "prompt": "none"})
     return RedirectResponse("https://discord.com/oauth2/authorize?" + params, status_code=302)
 
 
@@ -250,6 +250,16 @@ async def discord_oauth_start():
 async def discord_oauth_callback(code: str = "", state: str = "", error: str = ""):
     """Exchange the OAuth code and authenticate the Discord account; dashboard approval remains separate."""
     if error:
+        # Discord returns consent_required when prompt=none is used before the user
+        # has approved these scopes. Retry once with the normal consent screen.
+        if error == "consent_required":
+            state_record = oauth_states.find_one_and_delete({"_id": state})
+            if state_record and state_record.get("prompt") == "none":
+                retry_state = secrets.token_urlsafe(32)
+                now = datetime.now(timezone.utc)
+                oauth_states.insert_one({"_id": retry_state, "createdAt": now, "expiresAt": now + timedelta(minutes=10), "prompt": "consent"})
+                params = urlencode({"client_id": DISCORD_CLIENT_ID, "response_type": "code", "redirect_uri": DISCORD_REDIRECT_URI, "scope": "identify guilds", "state": retry_state, "prompt": "consent"})
+                return RedirectResponse("https://discord.com/oauth2/authorize?" + params, status_code=302)
         return _oauth_failure("Discord authorization was cancelled.")
     if not code or not state:
         return _oauth_failure("Discord did not return a valid login response.")
