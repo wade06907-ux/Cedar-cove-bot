@@ -66,7 +66,7 @@ oauth_handoffs = db["discord_oauth_handoffs"]
 DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "").strip()
 DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
 DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", "").strip()
-DISCORD_OAUTH_SUCCESS_URL = "https://webstie-pbx0.onrender.com/servers.html"
+DISCORD_OAUTH_SUCCESS_URL = os.getenv("DISCORD_OAUTH_SUCCESS_URL", "https://www.cedarcovestaff.com/servers.html").strip()
 DISCORD_OAUTH_FAILURE_URL = os.getenv("DISCORD_OAUTH_FAILURE_URL", "https://webstie-pbx0.onrender.com/").strip()
 
 
