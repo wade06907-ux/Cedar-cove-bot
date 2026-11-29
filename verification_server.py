@@ -248,7 +248,7 @@ async def discord_oauth_start():
 
 @app.get("/api/auth/discord/callback")
 async def discord_oauth_callback(code: str = "", state: str = "", error: str = ""):
-    """Exchange the OAuth code and authenticate the Discord account; dashboard approval remains separate."""
+    """Exchange the OAuth code and authenticate the Discord account."""
     if error:
         # Discord returns consent_required when prompt=none is used before the user
         # has approved these scopes. Retry once with the normal consent screen.
@@ -308,7 +308,7 @@ async def discord_oauth_callback(code: str = "", state: str = "", error: str = "
         users.update_one(
             {"discordId": discord_id},
             {"$set": {"discordId": discord_id, "discordUsername": discord_user.get("username", ""), "discordGlobalName": display_name, "username": username, "usernameLower": username.lower(), "firstName": display_name, "lastDiscordLoginAt": now, "sharedServers": shared_servers, "sharedServersUpdatedAt": now},
-             "$setOnInsert": {"createdAt": now, "authProvider": "discord", "whitelisted": False}},
+             "$setOnInsert": {"createdAt": now, "authProvider": "discord"}},
             upsert=True,
         )
         user = users.find_one({"discordId": discord_id})
@@ -348,14 +348,11 @@ def discord_shared_servers(request: Request):
     if not expires or expires <= now or absolute_expires <= now:
         sessions.delete_one({"_id": sess["_id"]})
         return JSONResponse({"error": "Your session has expired. Please sign in again."}, status_code=401, headers={"Cache-Control": "no-store"})
-    user = users.find_one({"_id": sess.get("userId")}, {"discordId": 1, "whitelisted": 1, "username": 1, "sharedServers": 1})
+    user = users.find_one({"_id": sess.get("userId")}, {"discordId": 1, "username": 1, "sharedServers": 1})
     if not user and sess.get("discordId"):
-        user = users.find_one({"discordId": sess["discordId"]}, {"discordId": 1, "whitelisted": 1, "username": 1, "sharedServers": 1})
+        user = users.find_one({"discordId": sess["discordId"]}, {"discordId": 1, "username": 1, "sharedServers": 1})
     if not user:
         return JSONResponse({"error": "Your account could not be found."}, status_code=401, headers={"Cache-Control": "no-store"})
-    is_primary_owner = str(user.get("username", "")).casefold() == "glitchstorm7320"
-    if not user.get("whitelisted", False) and not is_primary_owner:
-        return JSONResponse({"error": "Your dashboard access is waiting for approval.", "pending": True}, status_code=403, headers={"Cache-Control": "no-store"})
     current_bot_guild_ids = {str(item["_id"]) for item in bot_guilds.find({}, {"_id": 1})}
     shared_servers = [server for server in user.get("sharedServers", []) if str(server.get("id", "")) in current_bot_guild_ids]
     return JSONResponse({"servers": shared_servers, "updatedAt": user.get("sharedServersUpdatedAt")}, headers={"Cache-Control": "no-store"})
@@ -477,7 +474,6 @@ def signup(body: SignupRequest):
                 "usernameLower": username_lower,
                 "passwordHash": bcrypt.hashpw(pw.encode("utf-8"), bcrypt.gensalt(12)).decode("utf-8"),
                 "createdAt": datetime.now(timezone.utc),
-                "whitelisted": False,
             }
         )
     except DuplicateKeyError as e:  # two sign-ups racing past the checks above
@@ -517,15 +513,13 @@ def me(request: Request, authorization: Optional[str] = Header(default=None)):
         {"_id": sess["_id"], "status": "active"},
         {"$set": {"lastActivityAt": now, "lastCheckedAt": now, "expiresAt": renewed_expiry}}
     )
-    user = users.find_one({"_id": sess.get("userId")}, {"firstName": 1, "lastName": 1, "username": 1, "email": 1, "discordId": 1, "discordUsername": 1, "whitelisted": 1})
+    user = users.find_one({"_id": sess.get("userId")}, {"firstName": 1, "lastName": 1, "username": 1, "email": 1, "discordId": 1, "discordUsername": 1})
     if not user and sess.get("discordId"):
-        user = users.find_one({"discordId": sess["discordId"]}, {"firstName": 1, "lastName": 1, "username": 1, "email": 1, "discordId": 1, "discordUsername": 1, "whitelisted": 1})
+        user = users.find_one({"discordId": sess["discordId"]}, {"firstName": 1, "lastName": 1, "username": 1, "email": 1, "discordId": 1, "discordUsername": 1})
     if not user:
         return unauthorized
     discord_id = user.get("discordId") or sess.get("discordId")
     result = {k: user[k] for k in ("firstName", "lastName", "username", "email", "discordUsername") if k in user}
-    is_primary_owner = str(user.get("username", "")).casefold() == "glitchstorm7320"
-    result["whitelisted"] = bool(user.get("whitelisted", False) or is_primary_owner)
     result["discordLinked"] = bool(discord_id)
     if discord_id:
         result["discordId"] = discord_id
@@ -562,44 +556,6 @@ def staff_delete_dashboard_account(body: StaffAccountDeleteRequest, x_staff_mana
     users.delete_one({"_id": user["_id"]})
     return {"ok": True, "deleted": True}
 
-
-class DashboardAccessRequest(BaseModel):
-    username: str = ""
-    discordId: str = ""
-    allowed: bool = False
-
-
-@app.post("/api/internal/staff/dashboard-access")
-def staff_set_dashboard_access(body: DashboardAccessRequest, x_staff_manager_key: Optional[str] = Header(default=None)):
-    expected = os.getenv("STAFF_ACCOUNT_DELETE_SECRET", "").strip()
-    if not expected or not x_staff_manager_key or not secrets.compare_digest(x_staff_manager_key, expected):
-        return JSONResponse({"error": "Unauthorized internal request."}, status_code=403)
-
-    discord_id = body.discordId.strip()
-    username = body.username.strip()
-    if discord_id:
-        if not discord_id.isdigit():
-            return JSONResponse({"error": "Invalid Discord account ID."}, status_code=400)
-        user = users.find_one({"discordId": discord_id}, {"_id": 1, "username": 1, "discordId": 1})
-    elif username and len(username) <= 100:
-        user = users.find_one({"usernameLower": username.lower()}, {"_id": 1, "username": 1, "discordId": 1})
-    else:
-        return JSONResponse({"error": "Provide a valid website username or Discord account ID."}, status_code=400)
-
-    if not user:
-        return JSONResponse({"error": "No linked website account was found."}, status_code=404)
-    users.update_one(
-        {"_id": user["_id"]},
-        {"$set": {"whitelisted": bool(body.allowed), "dashboardAccessUpdatedAt": datetime.now(timezone.utc)}},
-    )
-    if not body.allowed:
-        sessions.delete_many({"userId": user["_id"]})
-    return {
-        "ok": True,
-        "username": user.get("username", ""),
-        "discordId": user.get("discordId", discord_id),
-        "whitelisted": bool(body.allowed),
-    }
 
 
 class AccountUpdateRequest(BaseModel):
