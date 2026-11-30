@@ -24,7 +24,7 @@ import discord
 from aiohttp import web
 
 AUTH_API_URL = (os.getenv("AUTH_API_URL") or "https://verification-server-gjqt.onrender.com").rstrip("/")
-DASHBOARD_API_BUILD = "cedar-cove-dashboard-role-access-2026-11-30"
+DASHBOARD_API_BUILD = "cedar-cove-dashboard-role-access-2026-11-30-a6ba50d"
 STAFF_ROLE_NAMES = {"owner": "Owner", "co owner": "Co Owner", "admin": "Admin", "administrator": "Admin"}
 
 
