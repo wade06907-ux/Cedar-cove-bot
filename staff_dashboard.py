@@ -1459,17 +1459,22 @@ async def _dashboard_access_state(request, guild, user):
     is_owner = discord_id.isdigit() and int(discord_id) == guild.owner_id
     inviter_id = str(config.get("inviter_id") or "")
     is_inviter = bool(discord_id and inviter_id and discord_id == inviter_id)
-    role_id = str(config.get("access_role_id") or "")
+    raw_role_ids = config.get("access_role_ids")
+    if not isinstance(raw_role_ids, list):
+        raw_role_ids = [config.get("access_role_id")] if config.get("access_role_id") else []
+    role_ids = list(dict.fromkeys(str(value) for value in raw_role_ids if str(value).isdigit()))
     has_role = False
-    if discord_id.isdigit() and role_id.isdigit():
+    if discord_id.isdigit() and role_ids:
         member = guild.get_member(int(discord_id))
         if member is None:
             try:
                 member = await guild.fetch_member(int(discord_id))
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 member = None
-        has_role = bool(member and any(str(role.id) == role_id for role in member.roles))
-    role = guild.get_role(int(role_id)) if role_id.isdigit() else None
+        member_role_ids = {str(role.id) for role in member.roles} if member else set()
+        has_role = bool(member_role_ids.intersection(role_ids))
+    roles = [guild.get_role(int(role_id)) for role_id in role_ids]
+    roles = [role for role in roles if role is not None]
     privileged = bool(is_owner or is_inviter)
     return {
         "canAccess": bool(privileged or has_role),
@@ -1477,8 +1482,10 @@ async def _dashboard_access_state(request, guild, user):
         "isOwner": bool(is_owner),
         "isInviter": bool(is_inviter),
         "inviterCaptured": bool(inviter_id),
-        "accessRoleId": role_id or None,
-        "accessRoleName": role.name if role else None,
+        "accessRoleIds": [str(role.id) for role in roles],
+        "accessRoleNames": [role.name for role in roles],
+        "accessRoleId": str(roles[0].id) if roles else None,
+        "accessRoleName": roles[0].name if roles else None,
     }
 
 
@@ -1555,23 +1562,31 @@ async def save_dashboard_guild_access(request):
         body = await request.json()
     except Exception:
         return _json(request, {"error": "Invalid JSON body."}, 400)
-    role_id = str(body.get("roleId") or "").strip()
-    role = None
-    if role_id:
+    raw_role_ids = body.get("roleIds")
+    if raw_role_ids is None:
+        legacy_role_id = body.get("roleId")
+        raw_role_ids = [legacy_role_id] if legacy_role_id else []
+    if not isinstance(raw_role_ids, list) or len(raw_role_ids) > 100:
+        return _json(request, {"error": "Choose up to 100 dashboard access roles."}, 400)
+    role_ids = list(dict.fromkeys(str(value).strip() for value in raw_role_ids if str(value).strip()))
+    roles = []
+    for role_id in role_ids:
         if not role_id.isdigit():
-            return _json(request, {"error": "Choose a valid Discord role."}, 400)
+            return _json(request, {"error": "Choose valid Discord roles."}, 400)
         role = guild.get_role(int(role_id))
         if role is None or role.is_default() or role.managed:
-            return _json(request, {"error": "That role is not available for dashboard access."}, 400)
+            return _json(request, {"error": "One of those roles is not available for dashboard access."}, 400)
+        roles.append(role)
     store = request.app["dashboard_guild_access_store"]
     config = await store.get(str(guild.id), {})
     if not isinstance(config, dict):
         config = {}
-    config["access_role_id"] = role_id or None
+    config["access_role_ids"] = [str(role.id) for role in roles]
+    config["access_role_id"] = str(roles[0].id) if roles else None
     config["updated_by"] = str(user.get("discordId") or "")
     config["updated_at"] = int(time.time())
     await store.set(str(guild.id), config)
-    return _json(request, {"ok": True, "roleId": role_id or None, "roleName": role.name if role else None})
+    return _json(request, {"ok": True, "roleIds": config["access_role_ids"], "roleNames": [role.name for role in roles]})
 
 
 async def list_channels(request):
