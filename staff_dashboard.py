@@ -24,7 +24,7 @@ import discord
 from aiohttp import web
 
 AUTH_API_URL = (os.getenv("AUTH_API_URL") or "https://verification-server-gjqt.onrender.com").rstrip("/")
-DASHBOARD_API_BUILD = "noxen-foundation-2026-11-20"
+DASHBOARD_API_BUILD = "cedar-cove-dashboard-role-access-2026-11-30"
 STAFF_ROLE_NAMES = {"owner": "Owner", "co owner": "Co Owner", "admin": "Admin", "administrator": "Admin"}
 
 
@@ -1406,7 +1406,7 @@ def _headers(request: web.Request) -> dict:
         "Cache-Control": "no-store",
     }
     allowed_origins = {v.strip().rstrip("/") for v in os.getenv("DASHBOARD_ALLOWED_ORIGINS", "").split(",") if v.strip()}
-    allowed_origins.update({"https://joincedarcove.com", "https://www.joincedarcove.com"})
+    allowed_origins.update({"https://joincedarcove.com", "https://www.joincedarcove.com", "https://cedarcovestaff.com", "https://www.cedarcovestaff.com"})
     if origin and origin in allowed_origins:
         headers["Access-Control-Allow-Origin"] = origin
         headers["Access-Control-Allow-Credentials"] = "true"
@@ -1433,7 +1433,49 @@ async def _authorized(request: web.Request):
     except Exception as exc:
         request.app["staff_logger"].warning("Dashboard auth service unavailable: %s", exc)
         return None, _json(request, {"error": "Could not verify your login session."}, 502)
+    gid = str(request.match_info.get("guild_id") or "").strip()
+    if gid.isdigit():
+        guild = request.app["staff_bot"].get_guild(int(gid))
+        if guild is None:
+            return None, _json(request, {"error": "The bot is not in that Discord server."}, 404)
+        state = await _dashboard_access_state(request, guild, user)
+        access_route = request.path.endswith("/access")
+        if access_route and not state["canManageAccess"]:
+            return None, _json(request, {"error": "Only this server's owner or the person who invited Cedar Cove can change dashboard access."}, 403)
+        if not access_route and not state["canAccess"]:
+            return None, _json(request, {"error": "You do not have the role required to access this server's dashboard."}, 403)
     return user, None
+
+
+async def _dashboard_access_state(request, guild, user):
+    store = request.app.get("dashboard_guild_access_store")
+    config = await store.get(str(guild.id), {}) if store else {}
+    if not isinstance(config, dict):
+        config = {}
+    discord_id = str(user.get("discordId") or user.get("discord_id") or "")
+    is_owner = discord_id.isdigit() and int(discord_id) == guild.owner_id
+    inviter_id = str(config.get("inviter_id") or "")
+    is_inviter = bool(discord_id and inviter_id and discord_id == inviter_id)
+    role_id = str(config.get("access_role_id") or "")
+    has_role = False
+    if discord_id.isdigit() and role_id.isdigit():
+        member = guild.get_member(int(discord_id))
+        if member is None:
+            try:
+                member = await guild.fetch_member(int(discord_id))
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                member = None
+        has_role = bool(member and any(str(role.id) == role_id for role in member.roles))
+    role = guild.get_role(int(role_id)) if role_id.isdigit() else None
+    privileged = bool(is_owner or is_inviter)
+    return {
+        "canAccess": bool(privileged or has_role),
+        "canManageAccess": privileged,
+        "isOwner": bool(is_owner),
+        "isInviter": bool(is_inviter),
+        "accessRoleId": role_id or None,
+        "accessRoleName": role.name if role else None,
+    }
 
 
 async def _guild(request, user):
@@ -1467,11 +1509,55 @@ async def list_guilds(request):
     if error:
         return error
     bot = request.app["staff_bot"]
-    items = [
-        {"id": str(guild.id), "name": guild.name, "icon": guild.icon.url if guild.icon else None}
-        for guild in sorted(bot.guilds, key=lambda item: item.name.casefold())
-    ]
+    items = []
+    for guild in sorted(bot.guilds, key=lambda item: item.name.casefold()):
+        access = await _dashboard_access_state(request, guild, user)
+        items.append({"id": str(guild.id), "name": guild.name, "icon": guild.icon.url if guild.icon else None, **access})
     return _json(request, {"guilds": items})
+
+
+
+
+async def get_dashboard_guild_access(request):
+    user, error = await _authorized(request)
+    if error:
+        return error
+    guild = request.app["staff_bot"].get_guild(int(request.match_info["guild_id"]))
+    state = await _dashboard_access_state(request, guild, user)
+    roles = [
+        {"id": str(role.id), "name": role.name}
+        for role in sorted(guild.roles, key=lambda item: item.position, reverse=True)
+        if not role.is_default() and not role.managed
+    ]
+    return _json(request, {"guildId": str(guild.id), **state, "roles": roles})
+
+
+async def save_dashboard_guild_access(request):
+    user, error = await _authorized(request)
+    if error:
+        return error
+    guild = request.app["staff_bot"].get_guild(int(request.match_info["guild_id"]))
+    try:
+        body = await request.json()
+    except Exception:
+        return _json(request, {"error": "Invalid JSON body."}, 400)
+    role_id = str(body.get("roleId") or "").strip()
+    role = None
+    if role_id:
+        if not role_id.isdigit():
+            return _json(request, {"error": "Choose a valid Discord role."}, 400)
+        role = guild.get_role(int(role_id))
+        if role is None or role.is_default() or role.managed:
+            return _json(request, {"error": "That role is not available for dashboard access."}, 400)
+    store = request.app["dashboard_guild_access_store"]
+    config = await store.get(str(guild.id), {})
+    if not isinstance(config, dict):
+        config = {}
+    config["access_role_id"] = role_id or None
+    config["updated_by"] = str(user.get("discordId") or "")
+    config["updated_at"] = int(time.time())
+    await store.set(str(guild.id), config)
+    return _json(request, {"ok": True, "roleId": role_id or None, "roleName": role.name if role else None})
 
 
 async def list_channels(request):
@@ -3532,6 +3618,7 @@ def register_staff_routes(app: web.Application):
         bot.add_view(AppealReviewView())
         bot._appeal_review_view_added = True
     app["staff_store"] = bot.staff_dashboard_store
+    app["dashboard_guild_access_store"] = bot.dashboard_guild_access_store
     app["audit_store"] = bot.staff_dashboard_audit_store
     app["panels_store"] = bot.staff_dashboard_store_for_panels
     app["staff_management_store"] = bot.staff_management_store
@@ -3554,6 +3641,8 @@ def register_staff_routes(app: web.Application):
     app.router.add_post("/api/dashboard/staff/{member_id}/action", staff_action)
     app.router.add_get("/api/dashboard/status", api_status)
     app.router.add_get("/api/dashboard/guilds", list_guilds)
+    app.router.add_get("/api/dashboard/guilds/{guild_id}/access", get_dashboard_guild_access)
+    app.router.add_put("/api/dashboard/guilds/{guild_id}/access", save_dashboard_guild_access)
     app.router.add_get("/api/dashboard/guilds/{guild_id}/channels", list_channels)
     app.router.add_get("/api/dashboard/guilds/{guild_id}/roles", list_roles)
     app.router.add_get("/api/dashboard/guilds/{guild_id}/staff-ladder", get_staff_ladder)
@@ -3887,6 +3976,7 @@ def setup_staff(bot, get_store, logger):
     global _configured_bot
     _configured_bot = bot
     _original_setup_staff(bot, get_store, logger)
+    bot.dashboard_guild_access_store = get_store("dashboard_guild_access")
     bot.staff_dashboard_store_for_panels = get_store("panels")
     bot.staff_management_store = get_store("staff_management_records")
     bot.member_moderation_store = get_store("member_moderation_records")
