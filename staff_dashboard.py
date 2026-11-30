@@ -1335,6 +1335,9 @@ async def send_verification_message(request):
     guild = request.app["staff_bot"].get_guild(int(gid)) if gid.isdigit() else None
     if guild is None:
         return _json(request, {"error": "Choose a server the bot is in."}, 404)
+    access_error = await _guild_access_error(request, guild, user)
+    if access_error:
+        return access_error
     config = await request.app["staff_store"].get(gid, {})
     module = ((config.get("modules") or {}).get("verification") or {})
     channel_id = str(body.get("channelId") or module.get("channelId") or "")
@@ -1476,6 +1479,13 @@ async def _dashboard_access_state(request, guild, user):
         "accessRoleId": role_id or None,
         "accessRoleName": role.name if role else None,
     }
+
+
+async def _guild_access_error(request, guild, user):
+    state = await _dashboard_access_state(request, guild, user)
+    if not state["canAccess"]:
+        return _json(request, {"error": "You do not have the role required to access this server's dashboard."}, 403)
+    return None
 
 
 async def _guild(request, user):
@@ -1873,6 +1883,9 @@ async def publish_panel(request):
     guild = request.app["staff_bot"].get_guild(int(gid))
     if guild is None:
         return _json(request, {"error": "The bot is not in that server."}, 404)
+    access_error = await _guild_access_error(request, guild, user)
+    if access_error:
+        return access_error
     modules = body.get("config", {}).get("modules", {})
     panel = modules.get("tickets", {}) if isinstance(modules, dict) else {}
     channel_id = panel.get("panelChannelId")
@@ -1969,6 +1982,9 @@ async def send_module_message(request):
     guild = request.app["staff_bot"].get_guild(int(gid))
     if guild is None:
         return _json(request, {"error": "The bot is not in that server."}, 404)
+    access_error = await _guild_access_error(request, guild, user)
+    if access_error:
+        return access_error
     config = await request.app["staff_store"].get(gid, {})
     module = config.get("modules", {}).get(module_name, {})
     if module_name in {"custom_message", "honeypot"}:
