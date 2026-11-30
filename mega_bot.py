@@ -3449,6 +3449,33 @@ class MegaBot(commands.Bot):
         if documents:
             await collection.insert_many(documents)
 
+    async def _capture_dashboard_inviter(self, guild, retries=1):
+        if not self.user:
+            return
+        for attempt in range(retries):
+            me = guild.me
+            if not me or not me.guild_permissions.view_audit_log:
+                logger.warning("Grant Cedar Cove View Audit Log in %s so it can identify who invited it.", guild.name)
+                return
+            try:
+                async for entry in guild.audit_logs(limit=100, action=discord.AuditLogAction.bot_add):
+                    target = getattr(entry, "target", None)
+                    if target and target.id == self.user.id and entry.user:
+                        await cedar_cove_db["dashboard_guild_access"].update_one(
+                            {"_id": str(guild.id)},
+                            {"$set": {"inviter_id": str(entry.user.id), "inviter_captured_at": dt.datetime.now(dt.timezone.utc)}},
+                            upsert=True,
+                        )
+                        logger.info("Recorded dashboard inviter for guild %s.", guild.id)
+                        return
+            except discord.Forbidden:
+                logger.warning("Cedar Cove needs View Audit Log in %s to identify who invited it.", guild.name)
+                return
+            except discord.HTTPException:
+                logger.exception("Could not read the invite audit log for %s.", guild.name)
+            if attempt + 1 < retries:
+                await asyncio.sleep(2)
+
     async def on_ready(self):
         logger.info("Logged in as %s (ID: %s)", self.user, self.user.id)
         logger.info("Connected to %d guild(s).", len(self.guilds))
@@ -3456,6 +3483,13 @@ class MegaBot(commands.Bot):
             await self._sync_dashboard_guild_cache()
         except Exception:
             logger.exception("Could not refresh the dashboard server list")
+        for guild in self.guilds:
+            try:
+                existing = await cedar_cove_db["dashboard_guild_access"].find_one({"_id": str(guild.id)}, {"inviter_id": 1})
+                if not existing or not existing.get("inviter_id"):
+                    await self._capture_dashboard_inviter(guild, retries=1)
+            except Exception:
+                logger.exception("Could not backfill dashboard inviter for %s", guild.id)
 
     async def on_guild_join(self, guild):
         try:
@@ -3464,6 +3498,7 @@ class MegaBot(commands.Bot):
                 {"_id": str(guild.id), "name": guild.name, "icon": guild.icon.key if guild.icon else None},
                 upsert=True,
             )
+            await self._capture_dashboard_inviter(guild, retries=4)
         except Exception:
             logger.exception("Could not add a server to the dashboard server list")
 
