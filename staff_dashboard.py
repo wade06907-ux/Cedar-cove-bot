@@ -1476,6 +1476,7 @@ async def _dashboard_access_state(request, guild, user):
         "canManageAccess": privileged,
         "isOwner": bool(is_owner),
         "isInviter": bool(is_inviter),
+        "inviterCaptured": bool(inviter_id),
         "accessRoleId": role_id or None,
         "accessRoleName": role.name if role else None,
     }
@@ -1495,6 +1496,9 @@ async def _guild(request, user):
     guild = request.app["staff_bot"].get_guild(int(gid))
     if guild is None:
         return None, _json(request, {"error": "The bot is not in that Discord server."}, 404)
+    access_error = await _guild_access_error(request, guild, user)
+    if access_error:
+        return None, access_error
     return guild, None
 
 
