@@ -3742,9 +3742,8 @@ _processing_members: set[tuple[int, int]] = set()
 
 @bot.event
 async def on_interaction(interaction: discord.Interaction):
-    # Left over from the original bot's debugging — harmless, just noisy at
-    # INFO level, so it's logged at DEBUG instead. Safe to remove.
     logger.debug("Interaction received: %s", interaction.type)
+    await bot.tree._from_interaction(interaction)
 
 
 # ---------------------------------------------------------------------------
