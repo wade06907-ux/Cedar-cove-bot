@@ -3325,6 +3325,8 @@ class MegaBot(commands.Bot):
             logger.exception("Could not initialize community event indexes")
         from community_events import setup_community_events
         setup_community_events(self)
+        from report_system import setup_report_system
+        await setup_report_system(self, cedar_cove_db)
         if not self._temporary_ban_task:
             self._temporary_ban_task = asyncio.create_task(temporary_ban_expiry_loop(self))
 
