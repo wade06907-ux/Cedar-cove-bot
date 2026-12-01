@@ -1,5 +1,6 @@
 import re
 import time
+import datetime as dt
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -195,7 +196,7 @@ class ReportCog(commands.Cog):
         message = current.get("message") or DEFAULT_REPORT_MESSAGE
         embed = discord.Embed(title="Report system settings", color=discord.Color.blurple(), description=message[:4000])
         embed.add_field(name="Reports channel", value=channel.mention if channel else "Not configured", inline=False)
-        await interaction.response.send_message(embed=embed, view=ReportConfigView(self), ephemeral=True)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def submit_report(self, interaction, username, reason, subject_type, proof):
         config = await self.configs.find_one({"_id": str(interaction.guild_id)}) or {}
@@ -283,7 +284,7 @@ class ReportCog(commands.Cog):
             if action == "mute":
                 if not guild.me.guild_permissions.moderate_members:
                     raise PermissionError("I need the Moderate Members permission.")
-                await target.timeout(discord.utils.utcnow() + discord.timedelta(hours=1), reason=reason)
+                await target.timeout(discord.utils.utcnow() + dt.timedelta(hours=1), reason=reason)
             elif action == "ban":
                 if not guild.me.guild_permissions.ban_members:
                     raise PermissionError("I need the Ban Members permission.")
