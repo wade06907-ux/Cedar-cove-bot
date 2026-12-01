@@ -132,14 +132,37 @@ class ReportActionModal(discord.ui.Modal):
         await self.cog.apply_action(interaction, self.report, self.action, str(self.reason.value).strip())
 
 
-class ReportConfigView(discord.ui.View):
+class ReportMessageModal(discord.ui.Modal, title="Customize report message"):
+    message = discord.ui.TextInput(label="Message shown above reports", style=discord.TextStyle.paragraph, max_length=1500)
+
     def __init__(self, cog):
-        super().__init__(timeout=180)
+        super().__init__(timeout=300)
         self.cog = cog
 
-    @discord.ui.button(label="Set report channel", style=discord.ButtonStyle.primary)
-    async def channel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Use /config report_channel:#channel to set where reports are sent.", ephemeral=True)
+    async def on_submit(self, interaction: discord.Interaction):
+        await self.cog.configs.update_one({"_id": str(interaction.guild_id)}, {"$set": {"message": str(self.message.value)}}, upsert=True)
+        await interaction.response.send_message("Report message saved.", ephemeral=True)
+
+
+class ReportChannelSelect(discord.ui.ChannelSelect):
+    def __init__(self):
+        super().__init__(placeholder="Choose the reports channel", channel_types=[discord.ChannelType.text], min_values=1, max_values=1)
+
+    async def callback(self, interaction: discord.Interaction):
+        channel = self.values[0]
+        await self.view.cog.configs.update_one({"_id": str(interaction.guild_id)}, {"$set": {"channel_id": str(channel.id)}}, upsert=True)
+        await interaction.response.send_message(f"Reports will now be sent to {channel.mention}.", ephemeral=True)
+
+
+class ReportSetupView(discord.ui.View):
+    def __init__(self, cog):
+        super().__init__(timeout=240)
+        self.cog = cog
+        self.add_item(ReportChannelSelect())
+
+    @discord.ui.button(label="Customize report message", style=discord.ButtonStyle.primary)
+    async def customize(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(ReportMessageModal(self.cog))
 
     @discord.ui.button(label="Reset message", style=discord.ButtonStyle.secondary)
     async def reset(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -177,27 +200,12 @@ class ReportCog(commands.Cog):
             return
         await interaction.response.send_message("Who are you reporting?", view=ReportTypeView(self, proof), ephemeral=True)
 
-    @app_commands.command(name="config", description="Configure the report system")
-    @app_commands.describe(report_channel="Channel where reports should be sent", report_message="Text shown above each new report")
-    @app_commands.default_permissions(administrator=True)
-    async def config(self, interaction: discord.Interaction, report_channel: discord.TextChannel = None, report_message: str = None):
-        if not interaction.guild or not interaction.user.guild_permissions.administrator:
-            await interaction.response.send_message("You need Administrator permission to configure reports.", ephemeral=True)
-            return
-        current = await self.configs.find_one({"_id": str(interaction.guild.id)}) or {}
-        update = {}
-        if report_channel:
-            update["channel_id"] = str(report_channel.id)
-        if report_message is not None:
-            update["message"] = report_message[:1500]
-        if update:
-            await self.configs.update_one({"_id": str(interaction.guild.id)}, {"$set": update}, upsert=True)
-            current.update(update)
+    async def open_setup(self, interaction: discord.Interaction):
+        current = await self.configs.find_one({"_id": str(interaction.guild_id)}) or {}
         channel = interaction.guild.get_channel(int(current.get("channel_id") or 0)) if str(current.get("channel_id") or "").isdigit() else None
-        message = current.get("message") or DEFAULT_REPORT_MESSAGE
-        embed = discord.Embed(title="Report system settings", color=discord.Color.blurple(), description=message[:4000])
+        embed = discord.Embed(title="Report Setup", description=current.get("message") or DEFAULT_REPORT_MESSAGE, color=discord.Color.blurple())
         embed.add_field(name="Reports channel", value=channel.mention if channel else "Not configured", inline=False)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.response.send_message(embed=embed, view=ReportSetupView(self), ephemeral=True)
 
     async def submit_report(self, interaction, username, reason, subject_type, proof):
         config = await self.configs.find_one({"_id": str(interaction.guild_id)}) or {}
