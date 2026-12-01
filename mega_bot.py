@@ -4060,48 +4060,85 @@ async def on_member_join(member: discord.Member):
 # Slash commands — Ticket subsystem
 # ---------------------------------------------------------------------------
 
-@bot.tree.command(name="setup", description="Open the ticket panel builder")
-@ticket_setup_admin_check()
+@bot.tree.command(name="setup", description="Open Cedar Cove's unified server setup panel")
+@app_commands.default_permissions(administrator=True)
 async def setup_cmd(interaction: discord.Interaction):
+    if not interaction.guild or not interaction.user.guild_permissions.administrator:
+        await interaction.response.send_message("You need Administrator permission to configure this server.", ephemeral=True)
+        return
     await interaction.response.send_message(
-        "🎫 **Ticket Panel Setup**\nChoose the type of panel you want to create:",
-        view=SetupChoiceView(interaction.user.id),
+        "## Cedar Cove Setup\nChoose a section below to configure your server. All setup options are in one place.",
+        view=UnifiedSetupView(interaction.user.id),
         ephemeral=True,
     )
 
 
-@bot.tree.command(name="setup-log-channel", description="Set the server's single event log channel")
-@app_commands.checks.has_permissions(administrator=True)
-@app_commands.describe(channel="Text channel where the bot should send server logs")
-async def setup_log_channel(interaction: discord.Interaction, channel: discord.TextChannel):
-    if interaction.guild is None:
-        await interaction.response.send_message("This command only works in a server.", ephemeral=True)
-        return
-    store = getattr(bot, "staff_dashboard_store", None)
-    if store is None:
-        await interaction.response.send_message("The dashboard storage is not ready. Try again shortly.", ephemeral=True)
-        return
-    config = await store.get(str(interaction.guild.id), {})
-    logging_config = config.setdefault("modules", {}).setdefault("logging", {})
-    logging_config["channelId"] = str(channel.id)
-    await store.set(str(interaction.guild.id), config)
-    await interaction.response.send_message(
-        f"✅ Server logs will now be sent to {channel.mention}. No dashboard toggle is needed.",
-        ephemeral=True,
-    )
+class LoggingChannelSelect(discord.ui.ChannelSelect):
+    def __init__(self):
+        super().__init__(placeholder="Choose the server log channel", channel_types=[discord.ChannelType.text], min_values=1, max_values=1)
+
+    async def callback(self, interaction: discord.Interaction):
+        if not interaction.guild or not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrator permission is required.", ephemeral=True)
+            return
+        store = getattr(bot, "staff_dashboard_store", None)
+        if store is None:
+            await interaction.response.send_message("Dashboard storage isn't ready. Try again shortly.", ephemeral=True)
+            return
+        channel = self.values[0]
+        config = await store.get(str(interaction.guild.id), {})
+        config.setdefault("modules", {}).setdefault("logging", {})["channelId"] = str(channel.id)
+        await store.set(str(interaction.guild.id), config)
+        await interaction.response.send_message(f"Server logs will now be sent to {channel.mention}.", ephemeral=True)
 
 
-@setup_log_channel.error
-async def setup_log_channel_error(interaction: discord.Interaction, error):
-    if isinstance(error, app_commands.errors.MissingPermissions):
-        message = "You need Administrator permission to set the log channel."
-    else:
-        logger.exception("Error in /setup-log-channel", exc_info=error)
-        message = "Could not save the log channel. Please try again."
-    if interaction.response.is_done():
-        await interaction.followup.send(message, ephemeral=True)
-    else:
-        await interaction.response.send_message(message, ephemeral=True)
+class LoggingSetupView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=180)
+        self.add_item(LoggingChannelSelect())
+
+
+class UnifiedSetupView(discord.ui.View):
+    def __init__(self, author_id: int):
+        super().__init__(timeout=300)
+        self.author_id = author_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("This setup panel belongs to another administrator.", ephemeral=True)
+            return False
+        if not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrator permission is required.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Tickets", emoji="🎫", style=discord.ButtonStyle.primary, row=0)
+    async def tickets(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message("Choose the ticket panel type:", view=SetupChoiceView(self.author_id), ephemeral=True)
+
+    @discord.ui.button(label="Server Logs", emoji="📋", style=discord.ButtonStyle.primary, row=0)
+    async def logs(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message("Choose the channel where server logs should be sent:", view=LoggingSetupView(), ephemeral=True)
+
+    @discord.ui.button(label="Reports", emoji="🚩", style=discord.ButtonStyle.primary, row=0)
+    async def reports(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cog = bot.get_cog("ReportCog")
+        if cog is None:
+            await interaction.response.send_message("The report system isn't loaded yet.", ephemeral=True)
+            return
+        await cog.open_setup(interaction)
+
+    @discord.ui.button(label="Staff Management", emoji="🛡️", style=discord.ButtonStyle.secondary, row=1)
+    async def staff(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message("Staff roles, permissions, and staff actions are managed in the Cedar Cove staff dashboard.", ephemeral=True)
+
+    @discord.ui.button(label="Verification", emoji="✅", style=discord.ButtonStyle.secondary, row=1)
+    async def verification(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message("Verification settings are available in the staff dashboard's Verification section.", ephemeral=True)
+
+    @discord.ui.button(label="Community Events", emoji="📅", style=discord.ButtonStyle.secondary, row=1)
+    async def events(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message("Community event creation and management are available with the event commands.", ephemeral=True)
 
 
 @bot.tree.command(name="claim", description="Claim this ticket")
