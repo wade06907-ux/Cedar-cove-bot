@@ -246,6 +246,9 @@ class ReportCog(commands.Cog):
         overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False), guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)}
         for role in staff_roles:
             overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
+        submitter = guild.get_member(int(report.get("submitter_id") or 0)) if str(report.get("submitter_id") or "").isdigit() else None
+        if submitter:
+            overwrites[submitter] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
         try:
             channel = await guild.create_text_channel(f"report-{str(report['_id'])[-6:]}", overwrites=overwrites, reason="Report escalated to staff ticket")
             embed = discord.Embed(title="Escalated report", description=f"**Username:** {report['username']}\n**Type:** {report['subject_type'].title()}\n**Reason:** {report['reason']}", color=discord.Color.blurple())
@@ -310,6 +313,12 @@ class ReportCog(commands.Cog):
                         raise PermissionError("Configure the Member and Retired from Staff roles in Staff Management first.")
                     await target.remove_roles(*staff_roles, reason=reason)
                     await target.add_roles(member_role, retired_role, reason=reason)
+                    auth_db = getattr(self.bot, "auth_db", None)
+                    if auth_db is not None:
+                        linked = await auth_db["users"].find_one({"discordId": str(target.id)}, {"_id": 1})
+                        if linked:
+                            await auth_db["users"].update_one({"_id": linked["_id"]}, {"$set": {"whitelisted": False, "dashboardAccessSuspended": True, "dashboardAccessUpdatedAt": discord.utils.utcnow()}})
+                            await auth_db["sessions"].delete_many({"userId": linked["_id"]})
             else:
                 raise PermissionError("Unknown report action.")
         except PermissionError as exc:
