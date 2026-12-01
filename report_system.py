@@ -152,6 +152,7 @@ class ReportCog(commands.Cog):
         self.bot = bot
         self.configs = database["report_configs"]
         self.reports = database["reports"]
+        self.warnings = database["report_warnings"]
 
     async def can_review(self, interaction):
         if not interaction.guild or not isinstance(interaction.user, discord.Member):
@@ -290,7 +291,7 @@ class ReportCog(commands.Cog):
                     raise PermissionError("I need the Ban Members permission.")
                 await guild.ban(target, reason=reason)
             elif action == "warn":
-                await self.reports.update_one({"_id": report["_id"]}, {"$push": {"warnings": {"by": str(interaction.user.id), "reason": reason, "at": int(time.time())}}})
+                await self.warnings.insert_one({"guild_id": str(guild.id), "target_id": str(target.id), "target_name": target.name, "by": str(interaction.user.id), "reason": reason, "at": int(time.time()), "report_id": str(report["_id"])})
             elif action in {"suspend", "fire"}:
                 ladder = (((config.get("modules") or {}).get("staff_ladder") or {}).get("items") or [])
                 staff_roles = [role for role in target.roles if _normal(role.name) in {"owner", "co owner", "admin", "administrator", "mod", "moderator", "trial staff", "helper", "socials manager", "staff"} or str(role.id) in {str(item.get("roleId")) for item in ladder if isinstance(item, dict)}]
