@@ -4915,13 +4915,12 @@ class WeddingCeremonyView(discord.ui.View):
         return embed
 
     async def _advance(self, interaction: discord.Interaction):
-        if self.stage >= 9:
+        if self.stage == 7:
             result = await relationships.update_one(
                 {"_id": self.ceremony_id, "status": "ceremony"},
                 {"$set": {
                     "status": "married",
                     "married_at": discord.utils.utcnow(),
-                    "ceremony_completed_at": discord.utils.utcnow(),
                 }},
             )
             if not result.modified_count:
@@ -4932,6 +4931,11 @@ class WeddingCeremonyView(discord.ui.View):
                     view=None,
                 )
                 return
+        if self.stage >= 9:
+            await relationships.update_one(
+                {"_id": self.ceremony_id, "status": "married"},
+                {"$set": {"ceremony_completed_at": discord.utils.utcnow()}},
+            )
             self.finished = True
             self.stop()
             await interaction.response.edit_message(embed=self.make_embed(), view=None)
