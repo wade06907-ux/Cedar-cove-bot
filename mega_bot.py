@@ -2065,12 +2065,13 @@ async def handle_transfer(interaction: discord.Interaction, target: discord.Memb
     if record["status"] != "open":
         await interaction.followup.send("This ticket is closed.", ephemeral=True)
         return
-    if not _is_support(interaction.user, record.get("role_id")):
+    ticket_support_roles = record.get("role_ids") or record.get("role_id")
+    if not _is_support(interaction.user, ticket_support_roles):
         await interaction.followup.send("Only support staff can transfer tickets.", ephemeral=True)
         return
-    if not _is_support(target, record.get("role_id")):
+    if not _is_support(target, ticket_support_roles):
         await interaction.followup.send(
-            f"{target.mention} isn't part of the support role for this ticket, so they can't be assigned it.",
+            f"{target.mention} isn't part of any support role approved for this ticket, so they can't be assigned it.",
             ephemeral=True,
         )
         return
@@ -2091,9 +2092,11 @@ async def handle_transfer(interaction: discord.Interaction, target: discord.Memb
             except discord.HTTPException:
                 pass
 
-    role = interaction.guild.get_role(record.get("role_id")) if record.get("role_id") else None
-    if role:
-        await interaction.channel.set_permissions(role, view_channel=True, send_messages=False, read_message_history=True)
+    support_role_ids = record.get("role_ids") or ([record.get("role_id")] if record.get("role_id") else [])
+    for support_role_id in support_role_ids:
+        role = interaction.guild.get_role(int(support_role_id)) if str(support_role_id or "").isdigit() else None
+        if role:
+            await interaction.channel.set_permissions(role, view_channel=True, send_messages=False, read_message_history=True)
     await interaction.channel.set_permissions(target, view_channel=True, send_messages=True, read_message_history=True)
 
     await interaction.channel.send(
@@ -3754,15 +3757,30 @@ async def on_interaction(interaction: discord.Interaction):
 
 @bot.tree.error
 async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
-    logger.exception("Unhandled application command error", exc_info=error)
-    message = "⚠️ Something went wrong while processing that command."
+    command_name = interaction.command.qualified_name if interaction.command else "unknown"
+    logger.error(
+        "Unhandled application command error | command=%s | guild=%s | user=%s",
+        command_name,
+        interaction.guild_id,
+        interaction.user.id if interaction.user else None,
+        exc_info=(type(error), error, error.__traceback__),
+    )
+    message = (
+        "⚠️ Something went wrong while finishing that command. "
+        "If it already made the change you requested, the action may have completed."
+    )
     try:
         if interaction.response.is_done():
             await interaction.followup.send(message, ephemeral=True)
         else:
             await interaction.response.send_message(message, ephemeral=True)
     except discord.HTTPException:
-        pass
+        logger.warning(
+            "Could not send command error notice | command=%s | interaction=%s",
+            command_name,
+            interaction.id,
+            exc_info=True,
+        )
 
 
 
