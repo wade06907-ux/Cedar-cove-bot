@@ -4777,6 +4777,153 @@ async def on_voice_state_update(
         pass
 
 # ---------------------------------------------------------------------------
+# Cedar Cove relationships — marriage and children
+# ---------------------------------------------------------------------------
+
+relationships = cedar_cove_db["relationships"]
+
+
+@bot.tree.command(name="marry", description="Marry another member of this server.")
+@app_commands.describe(partner="The member you want to marry")
+async def marry_cmd(interaction: discord.Interaction, partner: discord.Member):
+    if not interaction.guild:
+        await interaction.response.send_message("Use this command inside a server.", ephemeral=True)
+        return
+    if partner.bot:
+        await interaction.response.send_message("Bots can't get married.", ephemeral=True)
+        return
+    if partner.id == interaction.user.id:
+        await interaction.response.send_message("You can't marry yourself.", ephemeral=True)
+        return
+
+    existing = await relationships.find_one({
+        "guild_id": interaction.guild.id,
+        "status": "married",
+        "user_ids": {"$in": [interaction.user.id, partner.id]},
+    })
+    if existing:
+        if interaction.user.id in existing.get("user_ids", []):
+            await interaction.response.send_message("You're already married. Use /divorce before marrying someone else.", ephemeral=True)
+        else:
+            await interaction.response.send_message(f"{partner.mention} is already married.", ephemeral=True)
+        return
+
+    now = discord.utils.utcnow()
+    doc = {
+        "guild_id": interaction.guild.id,
+        "user_ids": [interaction.user.id, partner.id],
+        "user_names": [interaction.user.display_name, partner.display_name],
+        "status": "married",
+        "married_at": now,
+        "children": [],
+    }
+    await relationships.insert_one(doc)
+    embed = discord.Embed(
+        title="A Cedar Cove Wedding!",
+        description=f"💍 {interaction.user.mention} and {partner.mention} are now married!",
+        color=discord.Color.from_rgb(49, 116, 220),
+        timestamp=now,
+    )
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="couples", description="List the married couples in this server.")
+async def couples_cmd(interaction: discord.Interaction):
+    if not interaction.guild:
+        await interaction.response.send_message("Use this command inside a server.", ephemeral=True)
+        return
+    couples = await relationships.find({
+        "guild_id": interaction.guild.id,
+        "status": "married",
+    }).sort("married_at", 1).to_list(length=50)
+    if not couples:
+        await interaction.response.send_message("There aren't any married couples in this server yet.", ephemeral=True)
+        return
+
+    lines = []
+    for couple in couples[:25]:
+        ids = couple.get("user_ids", [])
+        if len(ids) != 2:
+            continue
+        line = f"💍 <@{ids[0]}> + <@{ids[1]}>"
+        children = couple.get("children", [])
+        if children:
+            names = ", ".join(str(name) for name in children[:5])
+            line += f"\n   Children: {names}"
+            if len(children) > 5:
+                line += f" (+{len(children) - 5} more)"
+        lines.append(line)
+
+    if not lines:
+        await interaction.response.send_message("There aren't any valid married couples in this server yet.", ephemeral=True)
+        return
+    embed = discord.Embed(
+        title=f"Married Couples · {interaction.guild.name}",
+        description="\n\n".join(lines),
+        color=discord.Color.from_rgb(49, 116, 220),
+    )
+    if len(couples) > 25:
+        embed.set_footer(text=f"Showing 25 of {len(couples)} couples.")
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="children", description="Add a child to your marriage.")
+@app_commands.describe(name="The child's name")
+async def children_cmd(interaction: discord.Interaction, name: app_commands.Range[str, 1, 80]):
+    if not interaction.guild:
+        await interaction.response.send_message("Use this command inside a server.", ephemeral=True)
+        return
+    child_name = name.strip()
+    if not child_name:
+        await interaction.response.send_message("Enter a name for the child.", ephemeral=True)
+        return
+    couple = await relationships.find_one({
+        "guild_id": interaction.guild.id,
+        "status": "married",
+        "user_ids": interaction.user.id,
+    })
+    if not couple:
+        await interaction.response.send_message("You need to be married to add a child. Use /marry first.", ephemeral=True)
+        return
+    existing_names = couple.get("children", [])
+    if any(str(value).casefold() == child_name.casefold() for value in existing_names):
+        await interaction.response.send_message(f"**{child_name}** is already listed as one of your children.", ephemeral=True)
+        return
+    await relationships.update_one(
+        {"_id": couple["_id"]},
+        {"$push": {"children": child_name}},
+    )
+    await interaction.response.send_message(f"👨‍👩‍👧 **{child_name}** has been added to your family!")
+
+
+@bot.tree.command(name="divorce", description="End your current marriage.")
+async def divorce_cmd(interaction: discord.Interaction):
+    if not interaction.guild:
+        await interaction.response.send_message("Use this command inside a server.", ephemeral=True)
+        return
+    couple = await relationships.find_one({
+        "guild_id": interaction.guild.id,
+        "status": "married",
+        "user_ids": interaction.user.id,
+    })
+    if not couple:
+        await interaction.response.send_message("You're not currently married.", ephemeral=True)
+        return
+
+    await relationships.update_one(
+        {"_id": couple["_id"], "status": "married"},
+        {"$set": {"status": "divorced", "divorced_at": discord.utils.utcnow(), "divorced_by": interaction.user.id}},
+    )
+    ids = couple.get("user_ids", [])
+    partner_id = next((user_id for user_id in ids if user_id != interaction.user.id), None)
+    partner_text = f" and <@{partner_id}>" if partner_id else ""
+    await interaction.response.send_message(
+        f"💔 {interaction.user.mention}{partner_text} are no longer married. "
+        "The family record and children list have been kept."
+    )
+
+
+# ---------------------------------------------------------------------------
 # Slash commands — Help
 # ---------------------------------------------------------------------------
 
