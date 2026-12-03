@@ -4893,7 +4893,10 @@ async def children_cmd(interaction: discord.Interaction, name: app_commands.Rang
         {"_id": couple["_id"]},
         {"$push": {"children": child_name}},
     )
-    await interaction.response.send_message(f"👨‍👩‍👧 **{child_name}** has been added to your family!")
+    await interaction.response.send_message(
+        f"👨‍👩‍👧 **{child_name}** has been added to your family!",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 @bot.tree.command(name="divorce", description="End your current marriage.")
@@ -4963,6 +4966,16 @@ async def noxen_help(interaction: discord.Interaction):
             "**/staff loa** — Place a staff member on leave (1–90 days).\n"
             "**/staff loa-status** — Check a staff member's leave status.\n\n"
             "Staff discipline is managed with server commands, not dashboard buttons."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="💍 Family",
+        value=(
+            "**/marry** — Marry another member.\n"
+            "**/couples** — List married couples in this server.\n"
+            "**/children** — Add a child to your marriage.\n"
+            "**/divorce** — End your current marriage."
         ),
         inline=False,
     )
