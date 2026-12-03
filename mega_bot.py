@@ -5146,7 +5146,7 @@ async def noxen_help(interaction: discord.Interaction):
     embed.add_field(
         name="💍 Family",
         value=(
-            "**/marry** — Marry another member.\n"
+            "**/marry** — Begin a wedding ceremony; both people must confirm their vows.\n"
             "**/couples** — List married couples in this server.\n"
             "**/children** — Add a child to your marriage.\n"
             "**/divorce** — End your current marriage."
