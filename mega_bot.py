@@ -4783,7 +4783,173 @@ async def on_voice_state_update(
 relationships = cedar_cove_db["relationships"]
 
 
-@bot.tree.command(name="marry", description="Marry another member of this server.")
+class WeddingCeremonyView(discord.ui.View):
+    def __init__(self, guild_id: int, user_ids: list[int], user_names: list[str], ceremony_id):
+        super().__init__(timeout=1200)
+        self.guild_id = guild_id
+        self.user_ids = user_ids
+        self.user_names = user_names
+        self.ceremony_id = ceremony_id
+        self.stage = 0
+        self.accepted = set()
+        self.finished = False
+        self._build_controls()
+
+    def _script(self):
+        first, second = self.user_names
+        scripts = [
+            (
+                "The Wedding Begins",
+                f"Dearly beloved, friends, and family, we are gathered here today to witness and celebrate the marriage of **{first}** and **{second}**. Today marks the beginning of a new chapter in their lives, as they promise to stand beside one another through every moment.",
+            ),
+            (
+                "Words About Marriage",
+                "Marriage is more than a promise. It is a commitment to care for one another, to listen, to forgive, and to grow together. It means choosing each other not only on the easy days, but also when life becomes difficult.",
+            ),
+            (
+                "Declaration of Intent",
+                f"**{first}**, do you come here freely and willingly to take **{second}** as your spouse? Do you promise to love them, respect them, support them, and remain faithful to them?\n\n**{second}**, do you come here freely and willingly to take **{first}** as your spouse, and make the same promises?",
+            ),
+            (
+                "Personal Vows",
+                f"We now come to the personal vows. **{first}** and **{second}**, this is your chance to share promises in your own words. You may each send your personal vows in the chat before continuing. These words are yours to make this moment personal.",
+            ),
+            (
+                "The Traditional Vows",
+                f"**{first}**, do you take **{second}** to be your spouse, to have and to hold, to love and to cherish, through happiness and hardship, in sickness and in health, for as long as you both shall live?\n\n**{second}**, do you take **{first}** to be your spouse, to have and to hold, to love and to cherish, through happiness and hardship, in sickness and in health, for as long as you both shall live?",
+            ),
+            (
+                "The Ring Exchange",
+                "May these rings represent the promises you have made today. Let them serve as a reminder of your love, trust, and commitment to one another. Though a ring is small, the promise it represents is something you carry with you every day.",
+            ),
+            (
+                "A Blessing for the Couple",
+                "May your marriage be filled with patience, laughter, understanding, and countless memories. May you support one another's dreams, find comfort in one another, and continue to choose each other every day.",
+            ),
+            (
+                "The Pronouncement",
+                f"By the promises you have made and the commitment you have shared before everyone gathered here, I now pronounce **{first}** and **{second}** married!",
+            ),
+            (
+                "You May Kiss",
+                "You may now seal your marriage with a kiss!",
+            ),
+            (
+                "Introducing the Newlyweds",
+                f"Everyone, please join me in congratulating the newlyweds, **{first}** and **{second}**! May their life together be filled with happiness, laughter, and endless love. 💍",
+            ),
+        ]
+        return scripts[self.stage]
+
+    def _build_controls(self):
+        self.clear_items()
+        if self.finished:
+            return
+        if self.stage in (2, 4):
+            button = discord.ui.Button(
+                label="I do",
+                style=discord.ButtonStyle.success,
+                emoji="💍",
+                custom_id=f"wedding:{self.ceremony_id}:{self.stage}:ido",
+            )
+
+            async def accept(interaction: discord.Interaction):
+                if interaction.user.id not in self.user_ids:
+                    await interaction.response.send_message("Only the two people getting married can give their answer.", ephemeral=True)
+                    return
+                if interaction.user.id in self.accepted:
+                    await interaction.response.send_message("Your answer has already been recorded for this part of the ceremony.", ephemeral=True)
+                    return
+                self.accepted.add(interaction.user.id)
+                if len(self.accepted) < 2:
+                    await interaction.response.edit_message(
+                        embed=self.make_embed(),
+                        view=self,
+                    )
+                    return
+                self.accepted.clear()
+                self.stage += 1
+                await self._advance(interaction)
+
+            button.callback = accept
+            self.add_item(button)
+        else:
+            button = discord.ui.Button(
+                label="Continue",
+                style=discord.ButtonStyle.primary,
+                emoji="➡️",
+                custom_id=f"wedding:{self.ceremony_id}:{self.stage}:continue",
+            )
+
+            async def continue_ceremony(interaction: discord.Interaction):
+                if interaction.user.id not in self.user_ids:
+                    await interaction.response.send_message("Only the two people getting married can guide this ceremony.", ephemeral=True)
+                    return
+                self.stage += 1
+                await self._advance(interaction)
+
+            button.callback = continue_ceremony
+            self.add_item(button)
+
+    def make_embed(self):
+        title, script = self._script()
+        embed = discord.Embed(
+            title=f"💍 {title}",
+            description=script,
+            color=discord.Color.from_rgb(49, 116, 220),
+        )
+        embed.add_field(
+            name="The couple",
+            value=f"<@{self.user_ids[0]}>  &  <@{self.user_ids[1]}>",
+            inline=False,
+        )
+        if self.stage in (2, 4):
+            answered = [f"<@{user_id}>" for user_id in self.user_ids if user_id in self.accepted]
+            status = ", ".join(answered) if answered else "Waiting for both answers"
+            embed.add_field(name="I do confirmations", value=status, inline=False)
+            embed.set_footer(text="Both people must press I do before the ceremony can continue.")
+        elif self.stage == 3:
+            embed.set_footer(text="Share your personal vows in the chat, then continue when you're ready.")
+        elif self.stage < 9:
+            embed.set_footer(text="The officiant will guide you through each part of the ceremony.")
+        return embed
+
+    async def _advance(self, interaction: discord.Interaction):
+        if self.stage >= 9:
+            result = await relationships.update_one(
+                {"_id": self.ceremony_id, "status": "ceremony"},
+                {"$set": {
+                    "status": "married",
+                    "married_at": discord.utils.utcnow(),
+                    "ceremony_completed_at": discord.utils.utcnow(),
+                }},
+            )
+            if not result.modified_count:
+                self.finished = True
+                await interaction.response.edit_message(
+                    content="This wedding ceremony is no longer active.",
+                    embed=None,
+                    view=None,
+                )
+                return
+            self.finished = True
+            self.stop()
+            await interaction.response.edit_message(embed=self.make_embed(), view=None)
+            return
+        self._build_controls()
+        await interaction.response.edit_message(embed=self.make_embed(), view=self)
+
+    async def on_timeout(self):
+        if self.finished:
+            return
+        self.finished = True
+        await relationships.update_one(
+            {"_id": self.ceremony_id, "status": "ceremony"},
+            {"$set": {"status": "cancelled", "cancelled_at": discord.utils.utcnow(), "cancel_reason": "ceremony_timed_out"}},
+        )
+
+
+@bot.tree.command(name="marry", description="Begin a wedding ceremony with another member.")
 @app_commands.describe(partner="The member you want to marry")
 async def marry_cmd(interaction: discord.Interaction, partner: discord.Member):
     if not interaction.guild:
@@ -4798,33 +4964,37 @@ async def marry_cmd(interaction: discord.Interaction, partner: discord.Member):
 
     existing = await relationships.find_one({
         "guild_id": interaction.guild.id,
-        "status": "married",
+        "status": {"$in": ["married", "ceremony"]},
         "user_ids": {"$in": [interaction.user.id, partner.id]},
     })
     if existing:
         if interaction.user.id in existing.get("user_ids", []):
-            await interaction.response.send_message("You're already married. Use /divorce before marrying someone else.", ephemeral=True)
+            await interaction.response.send_message("You're already married or taking part in a wedding ceremony.", ephemeral=True)
         else:
-            await interaction.response.send_message(f"{partner.mention} is already married.", ephemeral=True)
+            await interaction.response.send_message(f"{partner.mention} is already married or taking part in a wedding ceremony.", ephemeral=True)
         return
 
-    now = discord.utils.utcnow()
     doc = {
         "guild_id": interaction.guild.id,
         "user_ids": [interaction.user.id, partner.id],
         "user_names": [interaction.user.display_name, partner.display_name],
-        "status": "married",
-        "married_at": now,
+        "status": "ceremony",
+        "ceremony_started_at": discord.utils.utcnow(),
         "children": [],
     }
-    await relationships.insert_one(doc)
-    embed = discord.Embed(
-        title="A Cedar Cove Wedding!",
-        description=f"💍 {interaction.user.mention} and {partner.mention} are now married!",
-        color=discord.Color.from_rgb(49, 116, 220),
-        timestamp=now,
+    inserted = await relationships.insert_one(doc)
+    view = WeddingCeremonyView(
+        interaction.guild.id,
+        [interaction.user.id, partner.id],
+        [interaction.user.display_name, partner.display_name],
+        inserted.inserted_id,
     )
-    await interaction.response.send_message(embed=embed)
+    await interaction.response.send_message(
+        content=f"💍 **A wedding ceremony is beginning!** {interaction.user.mention} and {partner.mention}, the officiant is ready.",
+        embed=view.make_embed(),
+        view=view,
+        allowed_mentions=discord.AllowedMentions(users=True),
+    )
 
 
 @bot.tree.command(name="couples", description="List the married couples in this server.")
@@ -4883,7 +5053,7 @@ async def children_cmd(interaction: discord.Interaction, name: app_commands.Rang
         "user_ids": interaction.user.id,
     })
     if not couple:
-        await interaction.response.send_message("You need to be married to add a child. Use /marry first.", ephemeral=True)
+        await interaction.response.send_message("You need to be married to add a child. Complete /marry first.", ephemeral=True)
         return
     existing_names = couple.get("children", [])
     if any(str(value).casefold() == child_name.casefold() for value in existing_names):
