@@ -25,8 +25,8 @@ class GlobalRankModal(discord.ui.Modal, title="Add a global staff rank"):
             await interaction.response.send_message("Enter a valid rank name.", ephemeral=True)
             return
         role = interaction.guild.get_role(self.role_id)
-        if role is None:
-            await interaction.response.send_message("That role no longer exists. Please try again.", ephemeral=True)
+        if role is None or role.is_default() or role.managed:
+            await interaction.response.send_message("Choose a normal server role that the bot can assign.", ephemeral=True)
             return
         col = self.db["global_staff_role_configs"]
         config = await col.find_one({"guild_id": self.guild_id}) or {
@@ -136,13 +136,12 @@ def setup_global_staff_roles(bot, db):
     bot.global_staff_role_configs = db["global_staff_role_configs"]
 
     async def sync_member_roles(before: discord.Member, after: discord.Member):
-        if before.guild.id == after.guild.id:
-            before_ids = {r.id for r in before.roles}
-            after_ids = {r.id for r in after.roles}
-            added = after_ids - before_ids
-            removed = before_ids - after_ids
-            if not added and not removed:
-                return
+        before_ids = {r.id for r in before.roles}
+        after_ids = {r.id for r in after.roles}
+        added = after_ids - before_ids
+        removed = before_ids - after_ids
+        if not added and not removed:
+            return
 
         configs = await db["global_staff_role_configs"].find({"enabled": True}).to_list(length=500)
         by_guild = {int(c["guild_id"]): c for c in configs}
@@ -179,7 +178,10 @@ def setup_global_staff_roles(bot, db):
                 if not target_role_ids:
                     continue
                 target_roles = [target_guild.get_role(rid) for rid in target_role_ids]
-                target_roles = [r for r in target_roles if r is not None and r < target_guild.me.top_role]
+                bot_member = target_guild.me
+                if bot_member is None:
+                    continue
+                target_roles = [r for r in target_roles if r is not None and not r.managed and r < bot_member.top_role]
                 if source_has_rank:
                     to_add = [r for r in target_roles if r not in target_member.roles]
                     if to_add:
