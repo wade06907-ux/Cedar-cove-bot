@@ -317,7 +317,7 @@ class VoterSetupModal(discord.ui.Modal, title="Configure vote integrations"):
             f"DiscoListing: `{interaction.client.public_base_url}/api/votes/discolisting`\n"
             f"Discordium: `{interaction.client.public_base_url}/api/votes/discordium`\n"
             f"Top.gg: `{interaction.client.public_base_url}/api/votes/topgg`\n\n"
-            "If you have not created the webhooks yet, leave the secret fields blank, add these URLs in both listing dashboards, then run /votersecret to save the signing secrets. The voter wall appears after the first verified vote.",
+            "If you have not created the webhooks yet, leave the secret fields blank, add these URLs in the listing dashboards, then run /votersecret to save the signing secrets. The voter wall appears after the first verified vote. Top.gg uses its v1 webhook and the whs_ signing secret.",
             ephemeral=True,
         )
 
@@ -406,7 +406,7 @@ def _make_voters_command(bot):
         month = datetime.now(timezone.utc).strftime("%Y-%m")
         pipeline = [
             {"$match": {"guild_id": interaction.guild.id, "month": month}},
-            {"$group": {"_id": "$user_id", "votes": {"$sum": 1}}},
+            {"$group": {"_id": "$user_id", "votes": {"$sum": {"$ifNull": ["$weight", 1]}}}},
             {"$sort": {"votes": -1, "_id": 1}},
             {"$limit": 20},
         ]
