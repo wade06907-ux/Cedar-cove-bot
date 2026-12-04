@@ -325,7 +325,7 @@ def _make_voters_command(bot):
             {"$sort": {"votes": -1, "_id": 1}},
             {"$limit": 20},
         ]
-        rows = await db["voter_events"].aggregate(pipeline).to_list(length=20)
+        rows = await bot.voter_db["voter_events"].aggregate(pipeline).to_list(length=20)
         lines = [f"**{i}.** <@{int(row['_id'])}> — **{row['votes']}**" for i, row in enumerate(rows, 1)]
         embed = discord.Embed(title=f"🏆 Voters of the Month · {month}", description="\n".join(lines) if lines else "No verified votes yet this month.", color=discord.Color.blurple())
         await interaction.followup.send(embed=embed, ephemeral=True)
