@@ -3336,7 +3336,7 @@ class MegaBot(commands.Bot):
         setup_voting_system(self, cedar_cove_db)
         try:
             await cedar_cove_db["voter_events"].create_index(
-                [("source", 1), ("event_id", 1)], unique=True
+                [("guild_id", 1), ("source", 1), ("event_id", 1)], unique=True
             )
             await cedar_cove_db["voter_events"].create_index(
                 [("guild_id", 1), ("month", 1), ("user_id", 1)]
