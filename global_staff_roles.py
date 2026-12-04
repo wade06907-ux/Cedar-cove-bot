@@ -39,14 +39,19 @@ class ConnectedServerSelect(discord.ui.Select):
         selected = [int(value) for value in self.values if value != "none"]
         await self.db[COLLECTION].update_one(
             {"guild_id": self.guild_id},
-            {"$set": {"guild_id": self.guild_id, "connected_guild_ids": selected}},
+            {"$set": {
+                "guild_id": self.guild_id,
+                "connected_guild_ids": selected,
+                "updated_at": discord.utils.utcnow(),
+                "updated_by": interaction.user.id,
+            }},
             upsert=True,
         )
         names = [self.bot.get_guild(guild_id).name for guild_id in selected if self.bot.get_guild(guild_id)]
         if names:
-            message = "Connected role syncing with: " + ", ".join(names)
+            message = "Saved to the database. Role syncing is connected with: " + ", ".join(names)
         else:
-            message = "No servers are connected. Role syncing is off for this server."
+            message = "Saved to the database. No servers are connected, so role syncing is off."
         await interaction.response.send_message(message, ephemeral=True)
 
 
@@ -124,6 +129,7 @@ def setup_global_staff_roles(bot, db):
         return
     bot._global_staff_roles_listener_ready = True
     bot.global_staff_role_configs = db[COLLECTION]
+    sync_records = db["global_staff_role_sync_records"]
 
     async def sync_member_roles(before: discord.Member, after: discord.Member):
         before_ids = {role.id for role in before.roles}
@@ -173,6 +179,9 @@ def setup_global_staff_roles(bot, db):
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 continue
 
+            if target_member.id != after.id or target_member.name != after.name:
+                continue
+
             target_roles = _syncable_roles(target_member)
             bot_member = target_guild.me
             if bot_member is None:
@@ -193,6 +202,25 @@ def setup_global_staff_roles(bot, db):
                     await target_member.add_roles(*to_add, reason="Connected-server shared role sync")
                 if to_remove:
                     await target_member.remove_roles(*to_remove, reason="Connected-server shared role sync")
+
+                for synced_role in to_add + to_remove:
+                    await sync_records.update_one(
+                        {
+                            "guild_id": target_id,
+                            "user_id": after.id,
+                            "role_name": _role_key(synced_role),
+                        },
+                        {"$set": {
+                            "guild_id": target_id,
+                            "source_guild_id": source_id,
+                            "user_id": after.id,
+                            "username": after.name,
+                            "role_name": _role_key(synced_role),
+                            "action": "added" if synced_role in to_add else "removed",
+                            "updated_at": discord.utils.utcnow(),
+                        }},
+                        upsert=True,
+                    )
             except discord.HTTPException:
                 log.exception("Could not synchronize shared roles for user %s in guild %s", after.id, target_id)
 
