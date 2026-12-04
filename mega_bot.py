@@ -580,6 +580,8 @@ async def start_health_server() -> web.AppRunner:
     app.router.add_get("/", root_handler)
     app.router.add_get("/health", health_handler)
     register_staff_routes(app)
+    from voting_system import register_voting_routes
+    register_voting_routes(app, bot, cedar_cove_db)
 
     runner = web.AppRunner(app)
     await runner.setup()
@@ -3330,6 +3332,17 @@ class MegaBot(commands.Bot):
         setup_community_events(self)
         from report_system import setup_report_system
         await setup_report_system(self, cedar_cove_db)
+        from voting_system import setup_voting_system
+        setup_voting_system(self, cedar_cove_db)
+        try:
+            await cedar_cove_db["voter_events"].create_index(
+                [("source", 1), ("event_id", 1)], unique=True
+            )
+            await cedar_cove_db["voter_events"].create_index(
+                [("guild_id", 1), ("month", 1), ("user_id", 1)]
+            )
+        except Exception:
+            logger.exception("Could not initialize voter tracking indexes")
         if not self._temporary_ban_task:
             self._temporary_ban_task = asyncio.create_task(temporary_ban_expiry_loop(self))
 
