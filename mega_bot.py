@@ -3334,6 +3334,8 @@ class MegaBot(commands.Bot):
         await setup_report_system(self, cedar_cove_db)
         from voting_system import setup_voting_system
         setup_voting_system(self, cedar_cove_db)
+        from global_staff_roles import setup_global_staff_roles
+        setup_global_staff_roles(self, cedar_cove_db)
         try:
             await cedar_cove_db["voter_events"].create_index(
                 [("guild_id", 1), ("source", 1), ("event_id", 1)], unique=True
@@ -4160,7 +4162,8 @@ class UnifiedSetupView(discord.ui.View):
 
     @discord.ui.button(label="Staff Management", emoji="🛡️", style=discord.ButtonStyle.secondary, row=1)
     async def staff(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("Staff roles, permissions, and staff actions are managed in the Cedar Cove staff dashboard.", ephemeral=True)
+        from global_staff_roles import open_global_staff_setup
+        await open_global_staff_setup(interaction, cedar_cove_db)
 
     @discord.ui.button(label="Verification", emoji="✅", style=discord.ButtonStyle.secondary, row=1)
     async def verification(self, interaction: discord.Interaction, button: discord.ui.Button):
