@@ -42,6 +42,72 @@ def _verify_discolisting(raw: bytes, signature: str, secret: str) -> bool:
     return hmac.compare_digest(expected, supplied)
 
 
+
+def _verify_topgg(raw: bytes, signature: str, secret: str) -> bool:
+    if not signature or not secret:
+        return False
+    parts = {}
+    for item in signature.split(","):
+        if "=" in item:
+            key, value = item.strip().split("=", 1)
+            parts[key] = value
+    try:
+        timestamp = int(parts["t"])
+        supplied = parts["v1"]
+    except (KeyError, TypeError, ValueError):
+        return False
+    if abs(time.time() - timestamp) > 300:
+        return False
+    signed = str(timestamp).encode() + b"." + raw
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, supplied)
+
+
+def _parse_vote_time(value) -> datetime:
+    try:
+        result = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        result = datetime.now(timezone.utc)
+    if result.tzinfo is None:
+        result = result.replace(tzinfo=timezone.utc)
+    return result
+
+
+async def topgg_webhook(request: web.Request) -> web.Response:
+    raw = await request.read()
+    try:
+        payload = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+    data = payload.get("data") or {}
+    project = data.get("project") or {}
+    project_platform_id = str(project.get("platform_id") or "")
+    config = await request.app["voter_db"]["voter_configs"].find_one(
+        {"topgg_project_platform_id": project_platform_id}
+    ) if project_platform_id else None
+    if not config or not config.get("topgg_secret"):
+        return web.json_response({"error": "Top.gg project is not configured"}, status=404)
+    if not _verify_topgg(raw, request.headers.get("x-topgg-signature", ""), config["topgg_secret"]):
+        return web.json_response({"error": "Invalid signature"}, status=401)
+    if payload.get("type") != "vote.create":
+        return web.json_response({"ok": True, "ignored": True})
+    user = data.get("user") or {}
+    user_id = str(user.get("platform_id") or "")
+    event_id = str(data.get("id") or "")
+    if not user_id.isdigit() or not event_id:
+        return web.json_response({"error": "Missing voter or vote ID"}, status=400)
+    voted_at = _parse_vote_time(data.get("created_at"))
+    try:
+        weight = max(1, min(2, int(data.get("weight", 1))))
+    except (TypeError, ValueError):
+        weight = 1
+    created = await _record_vote(
+        request.app["voter_bot"], request.app["voter_db"], "Top.gg",
+        event_id, int(config["_id"]), int(user_id), voted_at, weight=weight
+    )
+    return web.json_response({"ok": True, "recorded": created})
+
+
 def _month_key(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m")
 
@@ -60,7 +126,7 @@ async def _refresh_wall(bot, db, guild_id: int):
     month = datetime.now(timezone.utc).strftime("%Y-%m")
     pipeline = [
         {"$match": {"guild_id": guild_id, "month": month}},
-        {"$group": {"_id": "$user_id", "votes": {"$sum": 1}}},
+        {"$group": {"_id": "$user_id", "votes": {"$sum": {"$ifNull": ["$weight", 1]}}}},
         {"$sort": {"votes": -1, "_id": 1}},
         {"$limit": 20},
     ]
@@ -100,7 +166,7 @@ async def _refresh_wall(bot, db, guild_id: int):
         logger.exception("Could not update voter wall for guild %s", guild_id)
 
 
-async def _record_vote(bot, db, source: str, event_id: str, guild_id: int, user_id: int, voted_at: datetime):
+async def _record_vote(bot, db, source: str, event_id: str, guild_id: int, user_id: int, voted_at: datetime, weight: int = 1):
     month = _month_key(voted_at)
     try:
         await db["voter_events"].insert_one({
@@ -109,6 +175,7 @@ async def _record_vote(bot, db, source: str, event_id: str, guild_id: int, user_
             "guild_id": guild_id,
             "user_id": user_id,
             "voted_at": voted_at,
+            "weight": weight,
             "month": month,
             "received_at": datetime.now(timezone.utc),
         })
@@ -212,6 +279,12 @@ class VoterSetupModal(discord.ui.Modal, title="Configure vote integrations"):
         required=False,
         max_length=256,
     )
+    topgg_secret = discord.ui.TextInput(
+        label="Top.gg webhook signing secret",
+        placeholder="Paste the whs_ secret from Top.gg",
+        required=False,
+        max_length=256,
+    )
 
     def __init__(self, guild_id: int, channel_id: int, role_id: int):
         super().__init__()
@@ -227,10 +300,13 @@ class VoterSetupModal(discord.ui.Modal, title="Configure vote integrations"):
         }
         update["discolisting_listing_id"] = "6b13302d27c312029e8df595"
         update["discordium_listing_id"] = str(self.guild_id)
+        update["topgg_project_platform_id"] = str(self.guild_id)
         if self.discolisting_secret.value.strip():
             update["discolisting_secret"] = self.discolisting_secret.value.strip()
         if self.discordium_secret.value.strip():
             update["discordium_secret"] = self.discordium_secret.value.strip()
+        if self.topgg_secret.value.strip():
+            update["topgg_secret"] = self.topgg_secret.value.strip()
         await db["voter_configs"].update_one(
             {"_id": self.guild_id},
             {"$set": update},
@@ -239,7 +315,8 @@ class VoterSetupModal(discord.ui.Modal, title="Configure vote integrations"):
         await interaction.response.send_message(
             "Vote tracking is configured. Use the webhook URLs shown below in the listing dashboards:\n"
             f"DiscoListing: `{interaction.client.public_base_url}/api/votes/discolisting`\n"
-            f"Discordium: `{interaction.client.public_base_url}/api/votes/discordium`\n\n"
+            f"Discordium: `{interaction.client.public_base_url}/api/votes/discordium`\n"
+            f"Top.gg: `{interaction.client.public_base_url}/api/votes/topgg`\n\n"
             "If you have not created the webhooks yet, leave the secret fields blank, add these URLs in both listing dashboards, then run /votersecret to save the signing secrets. The voter wall appears after the first verified vote.",
             ephemeral=True,
         )
@@ -258,6 +335,12 @@ class VoterSecretsModal(discord.ui.Modal, title="Save vote signing secrets"):
         required=False,
         max_length=256,
     )
+    topgg_secret = discord.ui.TextInput(
+        label="Top.gg webhook signing secret",
+        placeholder="Paste the whs_ secret from Top.gg",
+        required=False,
+        max_length=256,
+    )
 
     async def on_submit(self, interaction: discord.Interaction):
         db = interaction.client.voter_db
@@ -266,6 +349,8 @@ class VoterSecretsModal(discord.ui.Modal, title="Save vote signing secrets"):
             update["discolisting_secret"] = self.discolisting_secret.value.strip()
         if self.discordium_secret.value.strip():
             update["discordium_secret"] = self.discordium_secret.value.strip()
+        if self.topgg_secret.value.strip():
+            update["topgg_secret"] = self.topgg_secret.value.strip()
         if not update:
             await interaction.response.send_message("Enter at least one signing secret.", ephemeral=True)
             return
@@ -337,3 +422,4 @@ def register_voting_routes(app: web.Application, bot, db):
     app["voter_db"] = db
     app.router.add_post("/api/votes/discolisting", discolisting_webhook)
     app.router.add_post("/api/votes/discordium", discordium_webhook)
+    app.router.add_post("/api/votes/topgg", topgg_webhook)
