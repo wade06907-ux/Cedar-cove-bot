@@ -64,7 +64,7 @@ async def _refresh_wall(bot, db, guild_id: int):
         {"$sort": {"votes": -1, "_id": 1}},
         {"$limit": 20},
     ]
-    rows = await db["voter_events"].aggregate(pipeline).to_list(length=20)
+    rows = await bot.voter_db["voter_events"].aggregate(pipeline).to_list(length=20)
     embed = discord.Embed(
         title="🏆 Cedar Cove — Voters of the Month",
         description=f"Thank you to everyone voting for Cedar Cove!\n\n**{month}** · Verified votes across supported listing sites",
