@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import discord
 
@@ -52,7 +53,9 @@ class ConnectedServerSelect(discord.ui.Select):
             message = "Saved to the database. Role syncing is connected with: " + ", ".join(names)
         else:
             message = "Saved to the database. No servers are connected, so role syncing is off."
-        await interaction.response.send_message(message, ephemeral=True)
+        await interaction.response.send_message(message + "\\nI'm checking existing members and matching roles now.", ephemeral=True)
+        if selected:
+            asyncio.create_task(sync_existing_members(self.bot, self.db, self.guild_id, selected))
 
 
 class GlobalStaffSetupView(discord.ui.View):
@@ -124,6 +127,68 @@ def _syncable_roles(member):
     }
 
 
+async def sync_existing_members(bot, db, source_guild_id, target_guild_ids):
+    records = db["global_staff_role_sync_records"]
+    for target_guild_id in target_guild_ids:
+        first = bot.get_guild(source_guild_id)
+        second = bot.get_guild(target_guild_id)
+        if first is None or second is None:
+            log.warning("Initial role sync skipped: bot is not in both servers (%s, %s)", source_guild_id, target_guild_id)
+            continue
+        if not first.me or not second.me:
+            continue
+        if not first.me.guild_permissions.manage_roles or not second.me.guild_permissions.manage_roles:
+            log.warning("Initial role sync skipped: Manage Roles permission missing in %s or %s", first.id, second.id)
+            continue
+
+        for source_guild, destination_guild in ((first, second), (second, first)):
+            try:
+                async for source_member in source_guild.fetch_members(limit=None):
+                    try:
+                        destination_member = destination_guild.get_member(source_member.id)
+                        if destination_member is None:
+                            destination_member = await destination_guild.fetch_member(source_member.id)
+                    except discord.NotFound:
+                        continue
+                    except (discord.Forbidden, discord.HTTPException):
+                        log.exception("Could not fetch member %s in guild %s", source_member.id, destination_guild.id)
+                        continue
+
+                    destination_roles = _syncable_roles(destination_member)
+                    add_roles = []
+                    for role_name, source_role in _syncable_roles(source_member).items():
+                        matching_role = destination_roles.get(role_name)
+                        if matching_role is None or matching_role in destination_member.roles:
+                            continue
+                        if matching_role >= destination_guild.me.top_role:
+                            continue
+                        add_roles.append(matching_role)
+
+                    if add_roles:
+                        try:
+                            await destination_member.add_roles(*add_roles, reason="Initial connected-server shared role sync")
+                            for role in add_roles:
+                                await records.update_one(
+                                    {"guild_id": destination_guild.id, "user_id": source_member.id, "role_name": _role_key(role)},
+                                    {"$set": {
+                                        "guild_id": destination_guild.id,
+                                        "source_guild_id": source_guild.id,
+                                        "user_id": source_member.id,
+                                        "username": source_member.name,
+                                        "role_name": _role_key(role),
+                                        "action": "added",
+                                        "updated_at": discord.utils.utcnow(),
+                                    }},
+                                    upsert=True,
+                                )
+                        except discord.HTTPException:
+                            log.exception("Initial role sync failed for member %s in guild %s", source_member.id, destination_guild.id)
+            except (discord.Forbidden, discord.HTTPException):
+                log.exception("Could not enumerate members in guild %s for initial role sync", source_guild.id)
+                continue
+        log.info("Initial shared-role sync completed for connected servers %s and %s", first.id, second.id)
+
+
 def setup_global_staff_roles(bot, db):
     if getattr(bot, "_global_staff_roles_listener_ready", False):
         return
@@ -179,12 +244,13 @@ def setup_global_staff_roles(bot, db):
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 continue
 
-            if target_member.id != after.id or target_member.name != after.name:
+            if target_member.id != after.id:
                 continue
 
             target_roles = _syncable_roles(target_member)
             bot_member = target_guild.me
-            if bot_member is None:
+            if bot_member is None or not bot_member.guild_permissions.manage_roles:
+                log.warning("Role sync skipped in guild %s: bot lacks Manage Roles", target_id)
                 continue
             to_add = []
             to_remove = []
@@ -220,6 +286,12 @@ def setup_global_staff_roles(bot, db):
                             "updated_at": discord.utils.utcnow(),
                         }},
                         upsert=True,
+                    )
+                if to_add or to_remove:
+                    log.info(
+                        "Shared roles synchronized for user %s (%s) from guild %s to guild %s; added=%s removed=%s",
+                        after.id, after.name, source_id, target_id,
+                        [role.name for role in to_add], [role.name for role in to_remove],
                     )
             except discord.HTTPException:
                 log.exception("Could not synchronize shared roles for user %s in guild %s", after.id, target_id)
