@@ -1,68 +1,66 @@
-import re
 import logging
 import discord
 
 log = logging.getLogger("global_staff_roles")
+COLLECTION = "global_staff_role_configs"
 
 
-class GlobalRankModal(discord.ui.Modal, title="Add a global staff rank"):
-    rank_name = discord.ui.TextInput(
-        label="Global rank name",
-        placeholder="Owner, Co Owner, Admin, Moderator...",
-        max_length=40,
-    )
-
-    def __init__(self, db, guild_id, role_id):
-        super().__init__()
+class ConnectedServerSelect(discord.ui.Select):
+    def __init__(self, db, guild, bot):
         self.db = db
-        self.guild_id = guild_id
-        self.role_id = role_id
-
-    async def on_submit(self, interaction: discord.Interaction):
-        name = str(self.rank_name.value).strip()
-        key = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
-        if not key:
-            await interaction.response.send_message("Enter a valid rank name.", ephemeral=True)
-            return
-        role = interaction.guild.get_role(self.role_id)
-        if role is None or role.is_default() or role.managed:
-            await interaction.response.send_message("Choose a normal server role that the bot can assign.", ephemeral=True)
-            return
-        col = self.db["global_staff_role_configs"]
-        config = await col.find_one({"guild_id": self.guild_id}) or {
-            "guild_id": self.guild_id, "enabled": False, "mappings": []
-        }
-        mappings = [m for m in config.get("mappings", []) if m.get("rank_key") != key]
-        mappings.append({"rank_key": key, "rank_name": name, "role_id": self.role_id})
-        await col.update_one(
-            {"guild_id": self.guild_id},
-            {"$set": {"guild_id": self.guild_id, "mappings": mappings}},
-            upsert=True,
+        self.guild_id = guild.id
+        self.bot = bot
+        options = []
+        for target in sorted(bot.guilds, key=lambda item: item.name.casefold()):
+            if target.id == guild.id:
+                continue
+            options.append(discord.SelectOption(
+                label=target.name[:100],
+                value=str(target.id),
+                description=f"Connect role syncing with {target.name}"[:100],
+            ))
+            if len(options) == 25:
+                break
+        if not options:
+            options = [discord.SelectOption(label="No other servers available", value="none")]
+        super().__init__(
+            placeholder="Choose servers to connect",
+            min_values=0,
+            max_values=len(options),
+            options=options,
+            row=0,
         )
-        await interaction.response.send_message(
-            f"Mapped {role.mention} to the global **{name}** rank. "
-            "Enable Global Staff Roles in this server when you're ready.",
-            ephemeral=True,
-        )
-
-
-class GlobalRankRoleSelect(discord.ui.RoleSelect):
-    def __init__(self, db, guild_id):
-        super().__init__(placeholder="Choose the local role for a global rank", min_values=1, max_values=1)
-        self.db = db
-        self.guild_id = guild_id
+        self.options_list = options
 
     async def callback(self, interaction: discord.Interaction):
-        role = self.values[0]
-        await interaction.response.send_modal(GlobalRankModal(self.db, self.guild_id, role.id))
+        if not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrator permission is required.", ephemeral=True)
+            return
+        selected = [int(value) for value in self.values if value != "none"]
+        await self.db[COLLECTION].update_one(
+            {"guild_id": self.guild_id},
+            {"$set": {"guild_id": self.guild_id, "connected_guild_ids": selected}},
+            upsert=True,
+        )
+        names = [self.bot.get_guild(guild_id).name for guild_id in selected if self.bot.get_guild(guild_id)]
+        if names:
+            message = "Connected role syncing with: " + ", ".join(names)
+        else:
+            message = "No servers are connected. Role syncing is off for this server."
+        await interaction.response.send_message(message, ephemeral=True)
 
 
 class GlobalStaffSetupView(discord.ui.View):
-    def __init__(self, db, guild_id):
+    def __init__(self, db, guild, bot, selected_ids):
         super().__init__(timeout=300)
         self.db = db
-        self.guild_id = guild_id
-        self.add_item(GlobalRankRoleSelect(db, guild_id))
+        self.guild_id = guild.id
+        self.add_item(ConnectedServerSelect(db, guild, bot))
+        select = self.children[0]
+        if selected_ids:
+            for option in select.options:
+                if int(option.value) in selected_ids:
+                    option.default = True
 
     async def interaction_check(self, interaction: discord.Interaction):
         if not interaction.guild or interaction.guild.id != self.guild_id:
@@ -73,142 +71,129 @@ class GlobalStaffSetupView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="Enable Global Staff Roles", emoji="🌐", style=discord.ButtonStyle.success, row=1)
-    async def enable(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.db["global_staff_role_configs"].update_one(
-            {"guild_id": self.guild_id},
-            {"$set": {"guild_id": self.guild_id, "enabled": True}},
-            upsert=True,
-        )
-        await interaction.response.send_message(
-            "Global Staff Roles are enabled here. Add matching rank mappings in every server you want included.",
-            ephemeral=True,
-        )
 
-    @discord.ui.button(label="Disable", emoji="⏸️", style=discord.ButtonStyle.secondary, row=1)
-    async def disable(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.db["global_staff_role_configs"].update_one(
-            {"guild_id": self.guild_id},
-            {"$set": {"guild_id": self.guild_id, "enabled": False}},
-            upsert=True,
-        )
-        await interaction.response.send_message(
-            "Global Staff Roles are disabled in this server. Existing roles were left unchanged.",
-            ephemeral=True,
-        )
-
-
-def global_staff_setup_embed(config):
+def global_staff_setup_embed(guild, selected_ids, bot):
     embed = discord.Embed(
-        title="Global Staff Roles",
+        title="Connect Servers",
         description=(
-            "Map this server's local Discord roles to shared staff ranks. "
-            "Only servers that enable this feature and map the same rank will participate."
+            "Choose which servers should share roles with this server. "
+            "The bot automatically syncs roles that exist in both connected servers. "
+            "You do not need to map role names or configure individual roles."
         ),
         color=discord.Color.from_rgb(49, 116, 220),
     )
-    embed.add_field(name="Status", value="Enabled" if config.get("enabled") else "Disabled", inline=True)
-    mappings = config.get("mappings", [])
-    if mappings:
-        lines = [f"**{m.get('rank_name', m.get('rank_key'))}** — <@&{m['role_id']}>" for m in mappings]
-        embed.add_field(name="Rank mappings", value="\n".join(lines)[:1024], inline=False)
-    else:
-        embed.add_field(name="Rank mappings", value="No ranks configured yet.", inline=False)
-    embed.set_footer(text="Configure the same rank names in each participating server.")
+    names = [bot.get_guild(guild_id).name for guild_id in selected_ids if bot.get_guild(guild_id)]
+    embed.add_field(
+        name="Connected servers",
+        value="\n".join(f"• {name}" for name in names) if names else "None selected yet.",
+        inline=False,
+    )
+    embed.add_field(
+        name="How role matching works",
+        value="Only roles with the same name in both servers are synchronized. Roles unique to one server are ignored.",
+        inline=False,
+    )
+    embed.set_footer(text="Both servers must have Cedar Cove bot installed.")
     return embed
 
 
-async def open_global_staff_setup(interaction, db):
-    config = await db["global_staff_role_configs"].find_one({"guild_id": interaction.guild_id}) or {
-        "guild_id": interaction.guild_id, "enabled": False, "mappings": []
-    }
+async def open_global_staff_setup(interaction, db, bot):
+    config = await db[COLLECTION].find_one({"guild_id": interaction.guild_id}) or {}
+    selected_ids = [int(value) for value in config.get("connected_guild_ids", [])]
     await interaction.response.send_message(
-        embed=global_staff_setup_embed(config),
-        view=GlobalStaffSetupView(db, interaction.guild_id),
+        embed=global_staff_setup_embed(interaction.guild, selected_ids, bot),
+        view=GlobalStaffSetupView(db, interaction.guild, bot, selected_ids),
         ephemeral=True,
     )
+
+
+def _role_key(role):
+    return role.name.strip().casefold()
+
+
+def _syncable_roles(member):
+    return {
+        _role_key(role): role
+        for role in member.roles
+        if not role.is_default() and not role.managed
+    }
 
 
 def setup_global_staff_roles(bot, db):
     if getattr(bot, "_global_staff_roles_listener_ready", False):
         return
     bot._global_staff_roles_listener_ready = True
-    bot.global_staff_role_configs = db["global_staff_role_configs"]
+    bot.global_staff_role_configs = db[COLLECTION]
 
     async def sync_member_roles(before: discord.Member, after: discord.Member):
-        before_ids = {r.id for r in before.roles}
-        after_ids = {r.id for r in after.roles}
-        added = after_ids - before_ids
-        removed = before_ids - after_ids
-        if not added and not removed:
+        before_ids = {role.id for role in before.roles}
+        after_ids = {role.id for role in after.roles}
+        added_ids = after_ids - before_ids
+        removed_ids = before_ids - after_ids
+        if not added_ids and not removed_ids:
             return
 
-        configs = await db["global_staff_role_configs"].find({"enabled": True}).to_list(length=500)
-        by_guild = {int(c["guild_id"]): c for c in configs}
-        source_config = by_guild.get(after.guild.id)
-        if not source_config:
-            return
-        source_roles = {int(m["role_id"]): m for m in source_config.get("mappings", [])}
-        changed_ranks = set()
-        for role_id in added | removed:
-            mapping = source_roles.get(role_id)
-            if mapping:
-                changed_ranks.add(mapping["rank_key"])
-        if not changed_ranks:
+        configs = await db[COLLECTION].find({"connected_guild_ids": {"$exists": True}}).to_list(length=500)
+        connections = {}
+        for config in configs:
+            guild_id = int(config["guild_id"])
+            connections[guild_id] = {int(value) for value in config.get("connected_guild_ids", [])}
+
+        source_id = after.guild.id
+        targets = {
+            guild_id for guild_id, connected in connections.items()
+            if (guild_id in connections.get(source_id, set()) or source_id in connected)
+        }
+        targets.discard(source_id)
+        if not targets:
             return
 
-        for rank_key in changed_ranks:
-            source_has_rank = any(
-                int(m["role_id"]) in after_ids and m["rank_key"] == rank_key
-                for m in source_config.get("mappings", [])
-            )
-            for target_guild_id, target_config in by_guild.items():
-                if target_guild_id == after.guild.id:
-                    continue
-                target_guild = bot.get_guild(target_guild_id)
-                if target_guild is None:
-                    continue
+        before_roles = {role.id: role for role in before.roles}
+        after_roles = {role.id: role for role in after.roles}
+        changed = []
+        for role_id in added_ids:
+            role = after_roles.get(role_id)
+            if role and not role.is_default() and not role.managed:
+                changed.append((_role_key(role), True))
+        for role_id in removed_ids:
+            role = before_roles.get(role_id)
+            if role and not role.is_default() and not role.managed:
+                changed.append((_role_key(role), False))
+        if not changed:
+            return
+
+        for target_id in targets:
+            target_guild = bot.get_guild(target_id)
+            if target_guild is None:
+                continue
+            try:
                 target_member = target_guild.get_member(after.id)
                 if target_member is None:
+                    target_member = await target_guild.fetch_member(after.id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                continue
+
+            target_roles = _syncable_roles(target_member)
+            bot_member = target_guild.me
+            if bot_member is None:
+                continue
+            to_add = []
+            to_remove = []
+            for role_name, should_have in changed:
+                matching_role = target_roles.get(role_name)
+                if matching_role is None or matching_role >= bot_member.top_role:
                     continue
-                target_role_ids = [
-                    int(m["role_id"]) for m in target_config.get("mappings", [])
-                    if m.get("rank_key") == rank_key
-                ]
-                if not target_role_ids:
-                    continue
-                target_roles = [target_guild.get_role(rid) for rid in target_role_ids]
-                bot_member = target_guild.me
-                if bot_member is None:
-                    continue
-                target_roles = [r for r in target_roles if r is not None and not r.managed and r < bot_member.top_role]
-                if source_has_rank:
-                    to_add = [r for r in target_roles if r not in target_member.roles]
-                    if to_add:
-                        try:
-                            await target_member.add_roles(*to_add, reason=f"Global staff rank sync: {rank_key}")
-                        except discord.HTTPException:
-                            log.exception("Could not sync global rank %s to guild %s", rank_key, target_guild_id)
-                else:
-                    other_has_rank = False
-                    for other_guild_id, other_config in by_guild.items():
-                        if other_guild_id == after.guild.id:
-                            continue
-                        other_guild = bot.get_guild(other_guild_id)
-                        other_member = other_guild.get_member(after.id) if other_guild else None
-                        if other_member and any(
-                            int(m["role_id"]) in {r.id for r in other_member.roles}
-                            and m.get("rank_key") == rank_key
-                            for m in other_config.get("mappings", [])
-                        ):
-                            other_has_rank = True
-                            break
-                    if not other_has_rank:
-                        to_remove = [r for r in target_roles if r in target_member.roles]
-                        if to_remove:
-                            try:
-                                await target_member.remove_roles(*to_remove, reason=f"Global staff rank removed: {rank_key}")
-                            except discord.HTTPException:
-                                log.exception("Could not remove global rank %s from guild %s", rank_key, target_guild_id)
+                if should_have and matching_role not in target_member.roles:
+                    to_add.append(matching_role)
+                elif not should_have and matching_role in target_member.roles:
+                    to_remove.append(matching_role)
+
+            try:
+                if to_add:
+                    await target_member.add_roles(*to_add, reason="Connected-server shared role sync")
+                if to_remove:
+                    await target_member.remove_roles(*to_remove, reason="Connected-server shared role sync")
+            except discord.HTTPException:
+                log.exception("Could not synchronize shared roles for user %s in guild %s", after.id, target_id)
 
     bot.add_listener(sync_member_roles, "on_member_update")
