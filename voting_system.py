@@ -179,7 +179,7 @@ async def discordium_webhook(request: web.Request) -> web.Response:
     data = payload.get("data") or {}
     listing_id = str(data.get("listingId") or "")
     configs = request.app["voter_db"]["voter_configs"]
-    config = await configs.find_one({"discordium_listing_id": listing_id}) if listing_id else None
+    config = await configs.find_one({"$or": [{"discordium_listing_id": listing_id}, {"_id": int(listing_id) if listing_id.isdigit() else -1}]}) if listing_id else None
     if not config or not config.get("discordium_secret"):
         return web.json_response({"error": "Listing is not configured"}, status=404)
     if not _verify_discordium(raw, request.headers.get("X-Webhook-Signature", ""), config["discordium_secret"]):
@@ -229,7 +229,7 @@ class VoterSetupModal(discord.ui.Modal, title="Configure vote integrations"):
             update["discolisting_secret"] = self.discolisting_secret.value.strip()
             update["discolisting_listing_id"] = "6b13302d27c312029e8df595"
         if self.discordium_secret.value.strip():
-            update["discordium_secret"] = self.discordium_secret.value.strip()
+            update["discordium_secret"] = self.discordium_secret.value.strip()\n            update["discordium_listing_id"] = str(self.guild_id)
         await db["voter_configs"].update_one(
             {"_id": self.guild_id},
             {"$set": update},
