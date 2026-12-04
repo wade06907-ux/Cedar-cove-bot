@@ -225,12 +225,12 @@ class VoterSetupModal(discord.ui.Modal, title="Configure vote integrations"):
             "channel_id": self.channel_id,
             "role_id": self.role_id,
         }
+        update["discolisting_listing_id"] = "6b13302d27c312029e8df595"
+        update["discordium_listing_id"] = str(self.guild_id)
         if self.discolisting_secret.value.strip():
             update["discolisting_secret"] = self.discolisting_secret.value.strip()
-            update["discolisting_listing_id"] = "6b13302d27c312029e8df595"
         if self.discordium_secret.value.strip():
             update["discordium_secret"] = self.discordium_secret.value.strip()
-            update["discordium_listing_id"] = str(self.guild_id)
         await db["voter_configs"].update_one(
             {"_id": self.guild_id},
             {"$set": update},
@@ -240,16 +240,61 @@ class VoterSetupModal(discord.ui.Modal, title="Configure vote integrations"):
             "Vote tracking is configured. Use the webhook URLs shown below in the listing dashboards:\n"
             f"DiscoListing: `{interaction.client.public_base_url}/api/votes/discolisting`\n"
             f"Discordium: `{interaction.client.public_base_url}/api/votes/discordium`\n\n"
-            "Keep the signing secrets private. The voter wall will appear in the selected channel after the first verified vote.",
+            "If you have not created the webhooks yet, leave the secret fields blank, add these URLs in both listing dashboards, then run /votersecret to save the signing secrets. The voter wall appears after the first verified vote.",
             ephemeral=True,
         )
+
+
+class VoterSecretsModal(discord.ui.Modal, title="Save vote signing secrets"):
+    discolisting_secret = discord.ui.TextInput(
+        label="DiscoListing signing secret",
+        placeholder="Paste the signing secret from DiscoListing",
+        required=False,
+        max_length=256,
+    )
+    discordium_secret = discord.ui.TextInput(
+        label="Discordium signing secret",
+        placeholder="Paste the signing secret from Discordium",
+        required=False,
+        max_length=256,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        db = interaction.client.voter_db
+        update = {}
+        if self.discolisting_secret.value.strip():
+            update["discolisting_secret"] = self.discolisting_secret.value.strip()
+        if self.discordium_secret.value.strip():
+            update["discordium_secret"] = self.discordium_secret.value.strip()
+        if not update:
+            await interaction.response.send_message("Enter at least one signing secret.", ephemeral=True)
+            return
+        result = await db["voter_configs"].update_one(
+            {"_id": interaction.guild_id},
+            {"$set": update},
+        )
+        if not result.matched_count:
+            await interaction.response.send_message("Run /votersetup first so the server's voter tracking is created.", ephemeral=True)
+            return
+        await interaction.response.send_message("Signing secrets saved securely. The bot can now verify incoming votes.", ephemeral=True)
 
 
 def setup_voting_system(bot, db):
     bot.voter_db = db
     bot.public_base_url = "https://cedar-cove-bot.ethiodeploy.app"
     bot.tree.add_command(_make_votersetup_command(bot))
+    bot.tree.add_command(_make_votersecret_command(bot))
     bot.tree.add_command(_make_voters_command(bot))
+
+
+def _make_votersecret_command(bot):
+    @app_commands.command(name="votersecret", description="Save the signing secrets from your vote listing integrations")
+    async def votersecret(interaction: discord.Interaction):
+        if not interaction.guild or not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrator permission is required.", ephemeral=True)
+            return
+        await interaction.response.send_modal(VoterSecretsModal())
+    return votersecret
 
 
 def _make_votersetup_command(bot):
