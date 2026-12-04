@@ -4163,7 +4163,7 @@ class UnifiedSetupView(discord.ui.View):
     @discord.ui.button(label="Staff Management", emoji="🛡️", style=discord.ButtonStyle.secondary, row=1)
     async def staff(self, interaction: discord.Interaction, button: discord.ui.Button):
         from global_staff_roles import open_global_staff_setup
-        await open_global_staff_setup(interaction, cedar_cove_db)
+        await open_global_staff_setup(interaction, cedar_cove_db, bot)
 
     @discord.ui.button(label="Verification", emoji="✅", style=discord.ButtonStyle.secondary, row=1)
     async def verification(self, interaction: discord.Interaction, button: discord.ui.Button):
