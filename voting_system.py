@@ -229,7 +229,8 @@ class VoterSetupModal(discord.ui.Modal, title="Configure vote integrations"):
             update["discolisting_secret"] = self.discolisting_secret.value.strip()
             update["discolisting_listing_id"] = "6b13302d27c312029e8df595"
         if self.discordium_secret.value.strip():
-            update["discordium_secret"] = self.discordium_secret.value.strip()\n            update["discordium_listing_id"] = str(self.guild_id)
+            update["discordium_secret"] = self.discordium_secret.value.strip()
+            update["discordium_listing_id"] = str(self.guild_id)
         await db["voter_configs"].update_one(
             {"_id": self.guild_id},
             {"$set": update},
