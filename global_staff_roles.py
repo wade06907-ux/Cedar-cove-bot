@@ -53,7 +53,7 @@ class ConnectedServerSelect(discord.ui.Select):
             message = "Saved to the database. Role syncing is connected with: " + ", ".join(names)
         else:
             message = "Saved to the database. No servers are connected, so role syncing is off."
-        await interaction.response.send_message(message + "\\nI'm checking existing members and matching roles now.", ephemeral=True)
+        await interaction.response.send_message(message + "\nI'm checking existing members and matching roles now.", ephemeral=True)
         if selected:
             asyncio.create_task(sync_existing_members(self.bot, self.db, self.guild_id, selected))
 
