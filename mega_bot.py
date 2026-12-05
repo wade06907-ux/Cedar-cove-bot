@@ -4134,9 +4134,12 @@ class StaffNicknameRuleModal(discord.ui.Modal, title="Staff Role Nickname"):
     prefix = discord.ui.TextInput(label="Nickname prefix", placeholder="Example: [Admin] ", required=False, max_length=20)
     suffix = discord.ui.TextInput(label="Nickname suffix", placeholder="Example: | Cedar Cove", required=False, max_length=20)
 
-    def __init__(self, role):
+    def __init__(self, role, existing=None):
         super().__init__()
         self.role = role
+        existing = existing or {}
+        self.prefix.default = str(existing.get("prefix") or "")
+        self.suffix.default = str(existing.get("suffix") or "")
 
     async def on_submit(self, interaction: discord.Interaction):
         store = getattr(bot, "role_nicknames_store", None)
@@ -4169,7 +4172,10 @@ class StaffNicknameRoleSelect(discord.ui.RoleSelect):
         super().__init__(placeholder="Choose the staff role for a prefix/suffix", min_values=1, max_values=1)
 
     async def callback(self, interaction: discord.Interaction):
-        await interaction.response.send_modal(StaffNicknameRuleModal(self.values[0]))
+        store = getattr(bot, "role_nicknames_store", None)
+        rules = await store.get(str(interaction.guild.id), []) if store else []
+        existing = next((item for item in rules if str(item.get("roleId")) == str(self.values[0].id)), {})
+        await interaction.response.send_modal(StaffNicknameRuleModal(self.values[0], existing))
 
 
 class StaffNicknameSetupView(discord.ui.View):
