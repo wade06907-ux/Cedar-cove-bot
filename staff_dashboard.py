@@ -1673,6 +1673,7 @@ async def save_staff_ladder(request):
     modules = config.setdefault("modules", {})
     modules["staff_ladder"] = {"items": cleaned, "updatedAt": int(time.time()), "updatedBy": str(user.get("username") or "")}
     await request.app["staff_store"].set(str(guild.id), config)
+    await _update_staff_ladder_post(guild)
     return _json(request, {"ok": True, "items": cleaned})
 
 
