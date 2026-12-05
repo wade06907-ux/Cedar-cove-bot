@@ -137,64 +137,123 @@ def _syncable_guild_roles(guild):
 
 async def sync_existing_members(bot, db, source_guild_id, target_guild_ids):
     records = db["global_staff_role_sync_records"]
+
     for target_guild_id in target_guild_ids:
         first = bot.get_guild(source_guild_id)
         second = bot.get_guild(target_guild_id)
         if first is None or second is None:
-            log.warning("Initial role sync skipped: bot is not in both servers (%s, %s)", source_guild_id, target_guild_id)
+            log.warning(
+                "Initial role sync skipped: bot is not in both servers (%s, %s)",
+                source_guild_id, target_guild_id,
+            )
             continue
+
         if not first.me or not second.me:
             continue
         if not first.me.guild_permissions.manage_roles or not second.me.guild_permissions.manage_roles:
-            log.warning("Initial role sync skipped: Manage Roles permission missing in %s or %s", first.id, second.id)
+            log.warning(
+                "Initial role sync skipped: Manage Roles permission missing in %s or %s",
+                first.id, second.id,
+            )
             continue
 
-        for source_guild, destination_guild in ((first, second), (second, first)):
-            try:
-                async for source_member in source_guild.fetch_members(limit=None):
-                    try:
-                        destination_member = destination_guild.get_member(source_member.id)
-                        if destination_member is None:
-                            destination_member = await destination_guild.fetch_member(source_member.id)
-                    except discord.NotFound:
-                        continue
-                    except (discord.Forbidden, discord.HTTPException):
-                        log.exception("Could not fetch member %s in guild %s", source_member.id, destination_guild.id)
-                        continue
+        try:
+            first_members = {
+                member.id: member
+                async for member in first.fetch_members(limit=None)
+            }
+            second_members = {
+                member.id: member
+                async for member in second.fetch_members(limit=None)
+            }
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception(
+                "Could not load the member lists for connected servers %s and %s. "
+                "Check that Server Members Intent is enabled in the Discord Developer Portal.",
+                first.id, second.id,
+            )
+            continue
 
-                    destination_roles = _syncable_guild_roles(destination_guild)
-                    add_roles = []
-                    for role_name, source_role in _syncable_roles(source_member).items():
-                        matching_role = destination_roles.get(role_name)
-                        if matching_role is None or matching_role in destination_member.roles:
-                            continue
-                        if matching_role >= destination_guild.me.top_role:
-                            continue
-                        add_roles.append(matching_role)
+        shared_member_ids = first_members.keys() & second_members.keys()
+        first_roles = _syncable_guild_roles(first)
+        second_roles = _syncable_guild_roles(second)
+        shared_role_names = first_roles.keys() & second_roles.keys()
+        added_count = 0
+        skipped_hierarchy = 0
 
-                    if add_roles:
-                        try:
-                            await destination_member.add_roles(*add_roles, reason="Initial connected-server shared role sync")
-                            for role in add_roles:
-                                await records.update_one(
-                                    {"guild_id": destination_guild.id, "user_id": source_member.id, "role_name": _role_key(role)},
-                                    {"$set": {
-                                        "guild_id": destination_guild.id,
-                                        "source_guild_id": source_guild.id,
-                                        "user_id": source_member.id,
-                                        "username": source_member.name,
-                                        "role_name": _role_key(role),
-                                        "action": "added",
-                                        "updated_at": discord.utils.utcnow(),
-                                    }},
-                                    upsert=True,
-                                )
-                        except discord.HTTPException:
-                            log.exception("Initial role sync failed for member %s in guild %s", source_member.id, destination_guild.id)
-            except (discord.Forbidden, discord.HTTPException):
-                log.exception("Could not enumerate members in guild %s for initial role sync", source_guild.id)
-                continue
-        log.info("Initial shared-role sync completed for connected servers %s and %s", first.id, second.id)
+        for member_id in shared_member_ids:
+            first_member = first_members[member_id]
+            second_member = second_members[member_id]
+            first_member_roles = _syncable_roles(first_member)
+            second_member_roles = _syncable_roles(second_member)
+
+            add_to_first = []
+            add_to_second = []
+
+            for role_name in shared_role_names:
+                first_role = first_roles[role_name]
+                second_role = second_roles[role_name]
+                has_first = role_name in first_member_roles
+                has_second = role_name in second_member_roles
+
+                if has_first and not has_second:
+                    if second_role < second.me.top_role:
+                        add_to_second.append(second_role)
+                    else:
+                        skipped_hierarchy += 1
+                elif has_second and not has_first:
+                    if first_role < first.me.top_role:
+                        add_to_first.append(first_role)
+                    else:
+                        skipped_hierarchy += 1
+
+            for member, destination, roles, source in (
+                (first_member, first, add_to_first, second),
+                (second_member, second, add_to_second, first),
+            ):
+                if not roles:
+                    continue
+                try:
+                    await member.add_roles(
+                        *roles,
+                        reason="Initial connected-server shared role reconciliation",
+                    )
+                    added_count += len(roles)
+                    for role in roles:
+                        await records.update_one(
+                            {
+                                "guild_id": destination.id,
+                                "user_id": member_id,
+                                "role_name": _role_key(role),
+                            },
+                            {"$set": {
+                                "guild_id": destination.id,
+                                "source_guild_id": source.id,
+                                "user_id": member_id,
+                                "username": member.name,
+                                "role_name": _role_key(role),
+                                "action": "added",
+                                "updated_at": discord.utils.utcnow(),
+                            }},
+                            upsert=True,
+                        )
+                except discord.Forbidden:
+                    log.exception(
+                        "Missing permission or role hierarchy prevented role sync for member %s in guild %s",
+                        member_id, destination.id,
+                    )
+                except discord.HTTPException:
+                    log.exception(
+                        "Role sync failed for member %s in guild %s",
+                        member_id, destination.id,
+                    )
+
+        log.info(
+            "Initial shared-role reconciliation completed for guilds %s and %s: "
+            "%s shared members checked, %s shared role assignments added, %s hierarchy skips. "
+            "Members not present in both servers were ignored.",
+            first.id, second.id, len(shared_member_ids), added_count, skipped_hierarchy,
+        )
 
 
 def setup_global_staff_roles(bot, db):
