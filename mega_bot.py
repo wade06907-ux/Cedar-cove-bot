@@ -4130,6 +4130,155 @@ class LoggingSetupView(discord.ui.View):
         self.add_item(LoggingChannelSelect())
 
 
+class StaffNicknameRuleModal(discord.ui.Modal, title="Staff Role Nickname"):
+    prefix = discord.ui.TextInput(label="Nickname prefix", placeholder="Example: [Admin] ", required=False, max_length=20)
+    suffix = discord.ui.TextInput(label="Nickname suffix", placeholder="Example: | Cedar Cove", required=False, max_length=20)
+
+    def __init__(self, role):
+        super().__init__()
+        self.role = role
+
+    async def on_submit(self, interaction: discord.Interaction):
+        store = getattr(bot, "role_nicknames_store", None)
+        if store is None:
+            return await interaction.response.send_message("Nickname storage isn't ready. Try again shortly.", ephemeral=True)
+        prefix = str(self.prefix.value or "").strip()
+        suffix = str(self.suffix.value or "").strip()
+        if not prefix and not suffix:
+            return await interaction.response.send_message("Enter a prefix, a suffix, or both.", ephemeral=True)
+        rules = await store.get(str(interaction.guild.id), [])
+        if not isinstance(rules, list):
+            rules = []
+        rules = [item for item in rules if str(item.get("roleId")) != str(self.role.id)]
+        rules.append({"roleId": str(self.role.id), "roleName": self.role.name, "prefix": prefix, "suffix": suffix})
+        await store.set(str(interaction.guild.id), rules)
+        from staff_dashboard import _apply_role_nickname
+        updated = 0
+        for member in interaction.guild.members:
+            if not member.bot and self.role in member.roles:
+                if await _apply_role_nickname(member, rules):
+                    updated += 1
+        await interaction.response.send_message(
+            f"Saved the {self.role.name} nickname rule. Updated {updated} member(s).",
+            ephemeral=True,
+        )
+
+
+class StaffNicknameRoleSelect(discord.ui.RoleSelect):
+    def __init__(self):
+        super().__init__(placeholder="Choose the staff role for a prefix/suffix", min_values=1, max_values=1)
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(StaffNicknameRuleModal(self.values[0]))
+
+
+class StaffNicknameSetupView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=180)
+        self.add_item(StaffNicknameRoleSelect())
+
+
+class StaffRosterSettingsModal(discord.ui.Modal, title="Staff Roster Display"):
+    style = discord.ui.TextInput(
+        label="Name style (prefix or display_name)",
+        default="prefix",
+        required=True,
+        max_length=20,
+    )
+    prefix = discord.ui.TextInput(
+        label="Roster prefix template",
+        placeholder="Example: [{role_name}]",
+        default="[role_{role_name}]",
+        required=False,
+        max_length=80,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        style = str(self.style.value or "").strip().lower()
+        if style not in {"prefix", "display_name"}:
+            return await interaction.response.send_message("Name style must be 'prefix' or 'display_name'.", ephemeral=True)
+        store = getattr(bot, "staff_dashboard_store", None)
+        if store is None:
+            return await interaction.response.send_message("Staff settings storage isn't ready.", ephemeral=True)
+        config = await store.get(str(interaction.guild.id), {})
+        modules = config.setdefault("modules", {})
+        settings = modules.setdefault("staff_actions", {})
+        settings["staffRosterNameStyle"] = style
+        settings["staffRosterPrefix"] = str(self.prefix.value or "[role_{role_name}]").strip()[:80]
+        modules["staff_actions"] = settings
+        config["modules"] = modules
+        await store.set(str(interaction.guild.id), config)
+        from staff_dashboard import _update_staff_ladder_post
+        await _update_staff_ladder_post(interaction.guild)
+        await interaction.response.send_message("Saved the staff roster display settings and refreshed the roster message.", ephemeral=True)
+
+
+class StaffRosterChannelSelect(discord.ui.ChannelSelect):
+    def __init__(self):
+        super().__init__(placeholder="Choose the staff roster announcement channel", channel_types=[discord.ChannelType.text], min_values=1, max_values=1)
+
+    async def callback(self, interaction: discord.Interaction):
+        store = getattr(bot, "staff_dashboard_store", None)
+        if store is None:
+            return await interaction.response.send_message("Staff settings storage isn't ready.", ephemeral=True)
+        channel = self.values[0]
+        config = await store.get(str(interaction.guild.id), {})
+        modules = config.setdefault("modules", {})
+        settings = modules.setdefault("staff_actions", {})
+        settings["staffLadderAnnouncementChannelId"] = str(channel.id)
+        modules["staff_actions"] = settings
+        config["modules"] = modules
+        await store.set(str(interaction.guild.id), config)
+        from staff_dashboard import _update_staff_ladder_post
+        await _update_staff_ladder_post(interaction.guild)
+        await interaction.response.send_message(
+            f"Saved {channel.mention} as the staff roster channel. Now set the roster display:",
+            view=StaffRosterDisplayView(),
+            ephemeral=True,
+        )
+
+
+class StaffRosterDisplayView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=180)
+
+    @discord.ui.button(label="Configure roster display", style=discord.ButtonStyle.primary)
+    async def configure(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(StaffRosterSettingsModal())
+
+
+class StaffSetupHubView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=240)
+
+    @discord.ui.button(label="Connected Server Role Sync", emoji="🔗", style=discord.ButtonStyle.secondary, row=0)
+    async def global_sync(self, interaction: discord.Interaction, button: discord.ui.Button):
+        from global_staff_roles import open_global_staff_setup
+        await open_global_staff_setup(interaction, cedar_cove_db, bot)
+
+    @discord.ui.button(label="Staff Prefix & Suffix", emoji="🏷️", style=discord.ButtonStyle.primary, row=0)
+    async def nicknames(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message(
+            "Choose a staff role, then enter the nickname prefix and/or suffix. Existing members with that role will be updated.",
+            view=StaffNicknameSetupView(),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Staff Ladder Announcement", emoji="📣", style=discord.ButtonStyle.primary, row=1)
+    async def roster(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message(
+            "Choose the channel for the staff roster announcement:",
+            view=StaffRosterChannelView(),
+            ephemeral=True,
+        )
+
+
+class StaffRosterChannelView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=180)
+        self.add_item(StaffRosterChannelSelect())
+
+
 class UnifiedSetupView(discord.ui.View):
     def __init__(self, author_id: int):
         super().__init__(timeout=300)
@@ -4162,8 +4311,11 @@ class UnifiedSetupView(discord.ui.View):
 
     @discord.ui.button(label="Staff Management", emoji="🛡️", style=discord.ButtonStyle.secondary, row=1)
     async def staff(self, interaction: discord.Interaction, button: discord.ui.Button):
-        from global_staff_roles import open_global_staff_setup
-        await open_global_staff_setup(interaction, cedar_cove_db, bot)
+        await interaction.response.send_message(
+            "## Staff Management Setup\nChoose what you want to configure:",
+            view=StaffSetupHubView(),
+            ephemeral=True,
+        )
 
     @discord.ui.button(label="Verification", emoji="✅", style=discord.ButtonStyle.secondary, row=1)
     async def verification(self, interaction: discord.Interaction, button: discord.ui.Button):
