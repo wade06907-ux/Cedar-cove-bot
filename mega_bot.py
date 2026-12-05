@@ -4193,6 +4193,11 @@ class StaffRosterSettingsModal(discord.ui.Modal, title="Staff Roster Display"):
         max_length=80,
     )
 
+    def __init__(self, style="prefix", prefix="[role_{role_name}]"):
+        super().__init__()
+        self.style.default = style
+        self.prefix.default = prefix
+
     async def on_submit(self, interaction: discord.Interaction):
         style = str(self.style.value or "").strip().lower()
         if style not in {"prefix", "display_name"}:
@@ -4244,7 +4249,13 @@ class StaffRosterDisplayView(discord.ui.View):
 
     @discord.ui.button(label="Configure roster display", style=discord.ButtonStyle.primary)
     async def configure(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(StaffRosterSettingsModal())
+        store = getattr(bot, "staff_dashboard_store", None)
+        config = await store.get(str(interaction.guild.id), {}) if store else {}
+        settings = (((config.get("modules") or {}).get("staff_actions") or {}))
+        await interaction.response.send_modal(StaffRosterSettingsModal(
+            str(settings.get("staffRosterNameStyle") or "prefix"),
+            str(settings.get("staffRosterPrefix") or "[role_{role_name}]"),
+        ))
 
 
 class StaffSetupHubView(discord.ui.View):
