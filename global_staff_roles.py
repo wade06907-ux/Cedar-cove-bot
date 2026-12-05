@@ -127,6 +127,14 @@ def _syncable_roles(member):
     }
 
 
+def _syncable_guild_roles(guild):
+    return {
+        _role_key(role): role
+        for role in guild.roles
+        if not role.is_default() and not role.managed
+    }
+
+
 async def sync_existing_members(bot, db, source_guild_id, target_guild_ids):
     records = db["global_staff_role_sync_records"]
     for target_guild_id in target_guild_ids:
@@ -154,7 +162,7 @@ async def sync_existing_members(bot, db, source_guild_id, target_guild_ids):
                         log.exception("Could not fetch member %s in guild %s", source_member.id, destination_guild.id)
                         continue
 
-                    destination_roles = _syncable_roles(destination_member)
+                    destination_roles = _syncable_guild_roles(destination_guild)
                     add_roles = []
                     for role_name, source_role in _syncable_roles(source_member).items():
                         matching_role = destination_roles.get(role_name)
@@ -247,7 +255,7 @@ def setup_global_staff_roles(bot, db):
             if target_member.id != after.id:
                 continue
 
-            target_roles = _syncable_roles(target_member)
+            target_roles = _syncable_guild_roles(target_guild)
             bot_member = target_guild.me
             if bot_member is None or not bot_member.guild_permissions.manage_roles:
                 log.warning("Role sync skipped in guild %s: bot lacks Manage Roles", target_id)
