@@ -147,6 +147,92 @@ def setup_staff(bot, get_store, logger):
                 await bot.auth_db["sessions"].delete_many({"userId": linked_account["_id"]})
             return True, "Suspended pending investigation."
 
+        async def _sync_staff_punishment(source_guild, source_member, action, actor_name, at, source_record, auto_strike=False):
+            configs_collection = getattr(bot, "global_staff_role_configs", None)
+            if configs_collection is None:
+                return []
+            configs = await configs_collection.find({"connected_guild_ids": {"$exists": True}}).to_list(length=500)
+            connections = {
+                int(item["guild_id"]): {int(value) for value in item.get("connected_guild_ids", [])}
+                for item in configs if str(item.get("guild_id", "")).isdigit()
+            }
+            targets = {
+                guild_id for guild_id, connected in connections.items()
+                if guild_id in connections.get(source_guild.id, set()) or source_guild.id in connected
+            }
+            results = []
+            for target_id in targets:
+                target_guild = bot.get_guild(target_id)
+                if target_guild is None:
+                    results.append((target_id, False, "Bot is not in the connected server."))
+                    continue
+                target_member = target_guild.get_member(source_member.id)
+                if target_member is None:
+                    try:
+                        target_member = await target_guild.fetch_member(source_member.id)
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                        results.append((target_id, False, "Staff member is not present in the connected server."))
+                        continue
+
+                target_records = await bot.staff_management_store.get(str(target_id), {})
+                if not isinstance(target_records, dict):
+                    target_records = {}
+                target_record = target_records.setdefault(str(source_member.id), {
+                    "warnings": [], "strikes": [], "loa": None, "suspended": False
+                })
+                event_id = f"{source_guild.id}:{source_member.id}:{at}:{action}"
+                copied = 0
+
+                entries = []
+                if action == "warn":
+                    warnings = source_record.get("warnings", [])
+                    if warnings:
+                        entries.append(("warnings", warnings[-1], event_id + ":warning"))
+                    if auto_strike and source_record.get("strikes"):
+                        entries.append(("strikes", source_record["strikes"][-1], event_id + ":automatic-strike"))
+                elif action == "strike" and source_record.get("strikes"):
+                    entries.append(("strikes", source_record["strikes"][-1], event_id + ":strike"))
+
+                for key, entry, unique_id in entries:
+                    target_record.setdefault(key, [])
+                    if not any(item.get("crossServerId") == unique_id for item in target_record[key] if isinstance(item, dict)):
+                        target_record[key].append({
+                            **entry,
+                            "crossServerId": unique_id,
+                            "sourceGuildId": str(source_guild.id),
+                        })
+                        copied += 1
+
+                target_record.setdefault("history", [])
+                if not any(item.get("crossServerId") == event_id for item in target_record["history"] if isinstance(item, dict)):
+                    target_record["history"].append({
+                        "action": action,
+                        "by": {"username": actor_name},
+                        "at": at,
+                        "sourceGuildId": str(source_guild.id),
+                        "crossServerId": event_id,
+                    })
+
+                must_suspend = bool(source_record.get("suspended")) or len(target_record.get("strikes", [])) >= 3
+                if must_suspend and not target_record.get("suspended"):
+                    suspension = source_record.get("suspension") if isinstance(source_record.get("suspension"), dict) else {}
+                    suspension_reason = suspension.get("reason") or "Automatically suspended after reaching three connected-server strikes"
+                    ok, message = await _command_suspend_staff(
+                        target_guild, target_member, target_record, actor_name, suspension_reason
+                    )
+                    if not ok:
+                        await bot.staff_management_store.set(str(target_id), target_records)
+                        logger.warning(
+                            "Cross-server staff suspension could not be applied: source=%s target=%s user=%s reason=%s",
+                            source_guild.id, target_id, source_member.id, message,
+                        )
+                        results.append((target_id, False, message))
+                        continue
+
+                await bot.staff_management_store.set(str(target_id), target_records)
+                results.append((target_id, True, f"{copied} punishment record(s) copied."))
+            return results
+
         @staff_group.command(name="action", description="Promote, demote, warn, strike, or suspend a staff member.")
         @discord.app_commands.choices(action=[
             discord.app_commands.Choice(name="Promote", value="promote"),
@@ -219,11 +305,17 @@ def setup_staff(bot, get_store, logger):
                         return await interaction.response.send_message(f"Strike recorded, but automatic suspension could not be applied: {result_message}", ephemeral=True)
                 record.setdefault("history", []).append({"action": selected, "by": {"username": actor_name}, "at": now})
                 await store.set(str(interaction.guild.id), records)
+                sync_results = await _sync_staff_punishment(
+                    interaction.guild, user, selected, actor_name, now, record, auto_strike=auto_strike
+                )
                 summary = f"{user.display_name} received a {selected}. Warnings: {len(record.get('warnings', []))}; strikes: {len(record.get('strikes', []))}."
                 if auto_strike:
                     summary += " Three warnings reached: one automatic strike was added."
                 if auto_suspended:
                     summary += " Three strikes reached: the staff member is suspended pending investigation."
+                synced = sum(1 for _, ok, _ in sync_results if ok)
+                if sync_results:
+                    summary += f" Cross-server punishment synced to {synced}/{len(sync_results)} connected server(s)."
                 return await interaction.response.send_message(summary, ephemeral=True)
             elif selected == "suspend":
                 if record.get("suspended"):
@@ -233,7 +325,16 @@ def setup_staff(bot, get_store, logger):
                     return await interaction.response.send_message(result_message, ephemeral=True)
                 record.setdefault("history", []).append({"action": "suspend", "by": {"username": actor_name}, "at": now})
             await store.set(str(interaction.guild.id), records)
-            await interaction.response.send_message(f"{user.display_name}: {selected} completed.", ephemeral=True)
+            sync_results = []
+            if selected == "suspend":
+                sync_results = await _sync_staff_punishment(
+                    interaction.guild, user, selected, actor_name, now, record
+                )
+            message = f"{user.display_name}: {selected} completed."
+            if sync_results:
+                synced = sum(1 for _, ok, _ in sync_results if ok)
+                message += f" Suspension synced to {synced}/{len(sync_results)} connected server(s)."
+            await interaction.response.send_message(message, ephemeral=True)
 
         @staff_group.command(name="loa", description="Place a staff member on leave of absence.")
         @discord.app_commands.describe(user="Staff member", days="Length of leave in days")
