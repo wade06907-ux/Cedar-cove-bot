@@ -233,13 +233,88 @@ def setup_staff(bot, get_store, logger):
                 results.append((target_id, True, f"{copied} punishment record(s) copied."))
             return results
 
-        @staff_group.command(name="action", description="Promote, demote, warn, strike, or suspend a staff member.")
+        async def _retire_staff_member(guild, member, actor_name, at, source_record):
+            configs_collection = getattr(bot, "global_staff_role_configs", None)
+            connected = set()
+            if configs_collection is not None:
+                configs = await configs_collection.find({"connected_guild_ids": {"$exists": True}}).to_list(length=500)
+                connections = {
+                    int(item["guild_id"]): {int(value) for value in item.get("connected_guild_ids", [])}
+                    for item in configs if str(item.get("guild_id", "")).isdigit()
+                }
+                connected = {
+                    guild_id for guild_id, linked in connections.items()
+                    if guild_id in connections.get(guild.id, set()) or guild.id in linked
+                }
+            targets = {guild.id, *connected}
+            results = []
+            for target_id in targets:
+                target_guild = bot.get_guild(target_id)
+                if target_guild is None:
+                    results.append((target_id, False, "Bot is not in the connected server."))
+                    continue
+                target_member = target_guild.get_member(member.id)
+                if target_member is None:
+                    try:
+                        target_member = await target_guild.fetch_member(member.id)
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                        results.append((target_id, False, "Staff member is not present in the connected server."))
+                        continue
+                _, ladder, role_ids = await _command_staff_config(target_guild)
+                staff_roles = [
+                    role for role in target_member.roles
+                    if str(role.id) in {str(value) for value in role_ids}
+                    or re.sub(r"[^a-z0-9]+", " ", role.name.casefold()).strip() in {
+                        "owner", "co owner", "coowner", "admin", "administrator",
+                        "mod", "moderator", "trial staff", "helper", "socials manager", "staff",
+                    }
+                ]
+                retired_role = discord.utils.get(target_guild.roles, name="Retired Staff")
+                me = target_guild.me
+                if not me or not me.guild_permissions.manage_roles:
+                    results.append((target_id, False, "Bot needs Manage Roles permission."))
+                    continue
+                if any(role >= me.top_role for role in staff_roles) or (retired_role and retired_role >= me.top_role):
+                    results.append((target_id, False, "Move the bot's highest role above the staff and Retired Staff roles."))
+                    continue
+                try:
+                    if staff_roles:
+                        await target_member.remove_roles(*staff_roles, reason=f"Staff retirement by {actor_name}")
+                    if retired_role and retired_role not in target_member.roles:
+                        await target_member.add_roles(retired_role, reason=f"Staff retirement by {actor_name}")
+                except (discord.Forbidden, discord.HTTPException):
+                    results.append((target_id, False, "Discord could not update the staff roles."))
+                    continue
+                records = await bot.staff_management_store.get(str(target_id), {})
+                if not isinstance(records, dict):
+                    records = {}
+                target_record = records.setdefault(str(member.id), {
+                    "warnings": [], "strikes": [], "loa": None, "suspended": False
+                })
+                target_record["retired"] = True
+                target_record["retirement"] = {
+                    "by": {"username": actor_name},
+                    "at": at,
+                    "sourceGuildId": str(guild.id),
+                }
+                target_record.setdefault("history", []).append({
+                    "action": "retire",
+                    "by": {"username": actor_name},
+                    "at": at,
+                    "sourceGuildId": str(guild.id),
+                })
+                await bot.staff_management_store.set(str(target_id), records)
+                results.append((target_id, True, "Retired."))
+            return results
+
+        @staff_group.command(name="action", description="Promote, demote, warn, strike, suspend, or retire a staff member.")
         @discord.app_commands.choices(action=[
             discord.app_commands.Choice(name="Promote", value="promote"),
             discord.app_commands.Choice(name="Demote", value="demote"),
             discord.app_commands.Choice(name="Warn", value="warn"),
             discord.app_commands.Choice(name="Strike", value="strike"),
             discord.app_commands.Choice(name="Suspend", value="suspend"),
+            discord.app_commands.Choice(name="Retire", value="retire"),
         ])
         async def staff_action_command(interaction: discord.Interaction, action: discord.app_commands.Choice[str], user: discord.Member):
             if not _command_can_manage(interaction):
@@ -324,6 +399,18 @@ def setup_staff(bot, get_store, logger):
                 if not ok:
                     return await interaction.response.send_message(result_message, ephemeral=True)
                 record.setdefault("history", []).append({"action": "suspend", "by": {"username": actor_name}, "at": now})
+            elif selected == "retire":
+                if record.get("retired"):
+                    return await interaction.response.send_message("That staff member is already marked as retired.", ephemeral=True)
+                sync_results = await _retire_staff_member(interaction.guild, user, actor_name, now, record)
+                if not sync_results or not sync_results[0][1]:
+                    reason = sync_results[0][2] if sync_results else "No server could be updated."
+                    return await interaction.response.send_message(f"Retirement could not be completed: {reason}", ephemeral=True)
+                message = f"{user.display_name} has been retired. Staff roles were removed in {sum(1 for _, ok, _ in sync_results if ok)}/{len(sync_results)} connected server(s)."
+                failed = [f"{target}: {reason}" for target, ok, reason in sync_results if not ok]
+                if failed:
+                    message += " Some servers could not be updated: " + "; ".join(failed)
+                return await interaction.response.send_message(message, ephemeral=True)
             await store.set(str(interaction.guild.id), records)
             sync_results = []
             if selected == "suspend":
