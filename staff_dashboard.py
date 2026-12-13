@@ -246,7 +246,7 @@ def setup_staff(bot, get_store, logger):
                     guild_id for guild_id, linked in connections.items()
                     if guild_id in connections.get(guild.id, set()) or guild.id in linked
                 }
-            targets = {guild.id, *connected}
+            targets = [guild.id, *sorted(connected - {guild.id})]
             results = []
             for target_id in targets:
                 target_guild = bot.get_guild(target_id)
@@ -403,8 +403,9 @@ def setup_staff(bot, get_store, logger):
                 if record.get("retired"):
                     return await interaction.response.send_message("That staff member is already marked as retired.", ephemeral=True)
                 sync_results = await _retire_staff_member(interaction.guild, user, actor_name, now, record)
-                if not sync_results or not sync_results[0][1]:
-                    reason = sync_results[0][2] if sync_results else "No server could be updated."
+                source_result = next((result for result in sync_results if result[0] == interaction.guild.id), None)
+                if source_result is None or not source_result[1]:
+                    reason = source_result[2] if source_result else "The source server could not be updated."
                     return await interaction.response.send_message(f"Retirement could not be completed: {reason}", ephemeral=True)
                 message = f"{user.display_name} has been retired. Staff roles were removed in {sum(1 for _, ok, _ in sync_results if ok)}/{len(sync_results)} connected server(s)."
                 failed = [f"{target}: {reason}" for target, ok, reason in sync_results if not ok]
