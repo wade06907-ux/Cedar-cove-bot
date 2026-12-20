@@ -3952,13 +3952,16 @@ class PartnerPostModal(discord.ui.Modal):
                 title=post["title"],
                 description=post["description"],
                 color=discord.Color.from_rgb(30, 75, 48),
-                url=post["link"] or None,
             )
+            if post["partnerRep"]:
+                embed.add_field(name="Rep", value=post["partnerRep"], inline=True)
+            if post["link"]:
+                embed.add_field(name="Invite link", value=post["link"], inline=False)
             embed.set_footer(text="Cedar Cove • Community Partners")
         else:
-            content = f'{post["title"]}\n{post["description"]}'
+            content = f'**{post["title"]}**\n\n**Message**\n{post["description"]}\n\n**Rep**\n{post["partnerRep"] or "Not provided"}'
             if post["link"]:
-                content += f'\n{post["link"]}'
+                content += f'\n\n**Invite link**\n{post["link"]}'
         await interaction.response.send_message(
             content=content if self.post_style == "plain" else "Preview your partner post. Choose Save or Send.",
             embed=embed,
@@ -4055,17 +4058,21 @@ async def _resolve_partner_channel(bot, guild_id):
 
 
 async def _send_partner_post(channel, post, plain_content=None):
-    content = plain_content or f'{post.get("title", "Partner server")}\n{post.get("description", "")}'
-    if post.get("style") == "plain" and post.get("link") and post["link"] not in content:
-        content += f'\n{post["link"]}'
+    rep = str(post.get("partnerRep") or "").strip() or "Not provided"
+    link = str(post.get("link") or "").strip()
+    content = plain_content or f'**{post.get("title", "Partner server")}**\n\n**Message**\n{post.get("description", "")}\n\n**Rep**\n{rep}'
+    if post.get("style") == "plain" and link and link not in content:
+        content += f'\n\n**Invite link**\n{link}'
     embed = None
     if post.get("style") == "embed":
         embed = discord.Embed(
             title=post.get("title") or "Partner server",
             description=post.get("description") or "",
             color=discord.Color.from_rgb(30, 75, 48),
-            url=post.get("link") or None,
         )
+        embed.add_field(name="Rep", value=rep, inline=True)
+        if link:
+            embed.add_field(name="Invite link", value=link, inline=False)
         embed.set_footer(text="Cedar Cove • Community Partners")
     if isinstance(channel, discord.ForumChannel):
         if embed:
@@ -4237,7 +4244,6 @@ async def public_partners(request):
             "title": title,
             "description": description,
             "link": str(post.get("link") or ""),
-            "partnerRep": str(post.get("partnerRep") or ""),
             "publishedAt": post.get("publishedAt"),
         })
     items.sort(key=lambda item: int(item.get("publishedAt") or 0), reverse=True)
