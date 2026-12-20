@@ -4346,8 +4346,37 @@ def setup_staff(bot, get_store, logger):
                 return await interaction.response.send_message("There are no partner listings to update. Use /new-partners first.", ephemeral=True)
             view = PartnerManageView(bot, guild.id, interaction.user.id, posts)
             for item in view.children:
-                if isinstance(item, discord.ui.Button):
+                if isinstance(item, discord.ui.Button) and item.label != "Update":
                     item.disabled = True
             await interaction.response.send_message("Choose a partner listing, then press **Update**.", view=view, ephemeral=True)
 
+        update_group = discord.app_commands.Group(name="update", description="Update Cedar Cove information")
+
+        @update_group.command(name="partner", description="Update an existing partner listing.")
+        async def update_partner_command(interaction: discord.Interaction):
+            guild = interaction.guild
+            if guild is None:
+                return await interaction.response.send_message("Use this command inside a server.", ephemeral=True)
+            config = await bot.staff_dashboard_store.get(str(guild.id), {})
+            ladder = (((config.get("modules") or {}).get("staff_ladder") or {}).get("items") or [])
+            ladder_role_ids = {str(x.get("roleId")) for x in ladder if isinstance(x, dict) and str(x.get("roleId") or "").isdigit()}
+            is_manager = (
+                guild.owner_id == interaction.user.id
+                or interaction.user.guild_permissions.administrator
+                or interaction.user.guild_permissions.manage_guild
+                or any(str(role.id) in ladder_role_ids or re.sub(r"[^a-z0-9]+", " ", role.name.casefold()).strip() in {"owner", "co owner", "admin", "administrator"} for role in getattr(interaction.user, "roles", []))
+            )
+            if not is_manager:
+                return await interaction.response.send_message("Only server management or configured staff can update partner posts.", ephemeral=True)
+            state = await bot.partner_posts_store.get(str(guild.id), {})
+            posts = [x for x in (state.get("published", []) + state.get("drafts", [])) if isinstance(x, dict) and x.get("id")] if isinstance(state, dict) else []
+            if not posts:
+                return await interaction.response.send_message("There are no partner listings to update. Use /new-partners first.", ephemeral=True)
+            view = PartnerManageView(bot, guild.id, interaction.user.id, posts)
+            for item in view.children:
+                if isinstance(item, discord.ui.Button) and item.label != "Update":
+                    item.disabled = True
+            await interaction.response.send_message("Choose a partner listing, then press **Update**.", view=view, ephemeral=True)
+
+        bot.tree.add_command(update_group)
         bot.tree.add_command(partners_group)
