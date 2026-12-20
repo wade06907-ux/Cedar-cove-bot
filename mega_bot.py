@@ -3713,7 +3713,6 @@ async def end_roleplay_session(interaction: discord.Interaction):
     required = int(session.get("required", 1))
     channel = interaction.guild.get_channel(session.get("channel_id"))
     if count >= required:
-        await collection.update_one({"_id": interaction.guild_id}, {"$set": {"status": "started"}})
         result = (
             f"🎲✨ **The roleplay session is starting!**\n"
             f"**Players:** {count}/{required}\n"
@@ -3731,6 +3730,7 @@ async def end_roleplay_session(interaction: discord.Interaction):
         if channel:
             await channel.send(result)
         await interaction.response.send_message(f"❌ Not enough players ({count}/{required}). The session will not start.", ephemeral=True)
+    await collection.delete_one({"_id": interaction.guild_id})
 
 
 rp_group.add_command(rp_start_group)
