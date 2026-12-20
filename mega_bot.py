@@ -1998,7 +1998,7 @@ async def handle_close(interaction: discord.Interaction, reason: str = ""):
     record["closed_by_name"] = interaction.user.display_name
     record["close_reason"] = reason
     record["closed_at"] = int(time.time())
-    await tickets_store.set(interaction.channel.id, record)
+    await tickets_store.delete(interaction.channel.id)
 
     if opener:
         try:
