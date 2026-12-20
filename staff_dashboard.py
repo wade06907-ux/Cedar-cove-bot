@@ -4014,7 +4014,7 @@ class PartnerPostPreviewView(discord.ui.View):
         if error:
             return await interaction.followup.send(error, ephemeral=True)
         try:
-            await _send_partner_post(channel, self.post, self.plain_content)
+            message, thread = await _send_partner_post(channel, self.post, self.plain_content)
         except discord.Forbidden:
             return await interaction.followup.send("I don't have permission to post in the configured partner channel.", ephemeral=True)
         except discord.HTTPException as exc:
@@ -4023,6 +4023,10 @@ class PartnerPostPreviewView(discord.ui.View):
         state["drafts"] = [x for x in state["drafts"] if x.get("id") != self.post["id"]]
         published = dict(self.post)
         published.update({"publishedAt": int(time.time()), "channelId": channel_id, "savedOnly": False})
+        if message is not None:
+            published["messageId"] = str(message.id)
+        if thread is not None:
+            published["threadId"] = str(thread.id)
         state["published"] = [x for x in state["published"] if x.get("id") != published["id"]]
         state["published"].append(published)
         await self.bot.partner_posts_store.set(str(self.guild_id), state)
@@ -4057,11 +4061,11 @@ async def _resolve_partner_channel(bot, guild_id):
     return channel, channel_id, None
 
 
-async def _send_partner_post(channel, post, plain_content=None):
+def _partner_post_payload(post):
     rep = str(post.get("partnerRep") or "").strip() or "Not provided"
     link = str(post.get("link") or "").strip()
-    content = plain_content or f'**{post.get("title", "Partner server")}**\n\n**Message**\n{post.get("description", "")}\n\n**Rep**\n{rep}'
-    if post.get("style") == "plain" and link and link not in content:
+    content = f'**{post.get("title", "Partner server")}**\n\n**Message**\n{post.get("description", "")}\n\n**Rep**\n{rep}'
+    if link:
         content += f'\n\n**Invite link**\n{link}'
     embed = None
     if post.get("style") == "embed":
@@ -4074,15 +4078,86 @@ async def _send_partner_post(channel, post, plain_content=None):
         if link:
             embed.add_field(name="Invite link", value=link, inline=False)
         embed.set_footer(text="Cedar Cove • Community Partners")
+    return content, embed
+
+
+async def _send_partner_post(channel, post, plain_content=None):
+    content, embed = _partner_post_payload(post)
     if isinstance(channel, discord.ForumChannel):
         if embed:
-            await channel.create_thread(name=(post.get("title") or "Partner server")[:100], embeds=[embed])
+            created = await channel.create_thread(name=(post.get("title") or "Partner server")[:100], embeds=[embed])
         else:
-            await channel.create_thread(name=(post.get("title") or "Partner server")[:100], content=content[:2000])
-    elif embed:
-        await channel.send(embed=embed)
+            created = await channel.create_thread(name=(post.get("title") or "Partner server")[:100], content=content[:2000])
+        thread = getattr(created, "thread", created)
+        message = getattr(created, "message", None)
+        if message is None and thread:
+            try:
+                message = await thread.fetch_message(thread.id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                message = None
+        return message, thread
+    message = await channel.send(embed=embed) if embed else await channel.send(content[:2000])
+    return message, None
+
+
+async def _update_partner_discord_post(bot, guild_id, post):
+    channel_id = str(post.get("channelId") or "").strip()
+    if channel_id.isdigit():
+        guild = bot.get_guild(int(guild_id))
+        channel = guild.get_channel(int(channel_id)) if guild else None
+        if channel is None:
+            try:
+                channel = await bot.fetch_channel(int(channel_id))
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                channel = None
     else:
-        await channel.send(content[:2000])
+        channel, channel_id, error = await _resolve_partner_channel(bot, guild_id)
+        if error:
+            return False, error
+    if channel is None:
+        return False, "The original partner channel could not be found. Check Dashboard → Partners."
+    content, embed = _partner_post_payload(post)
+    message = None
+    thread = None
+    thread_id = str(post.get("threadId") or "").strip()
+    message_id = str(post.get("messageId") or "").strip()
+    if thread_id.isdigit():
+        try:
+            thread = await bot.fetch_channel(int(thread_id))
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            thread = None
+    if thread is not None and message_id.isdigit():
+        try:
+            message = await thread.fetch_message(int(message_id))
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            message = None
+    elif message_id.isdigit() and hasattr(channel, "fetch_message"):
+        try:
+            message = await channel.fetch_message(int(message_id))
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            message = None
+    if message is None and isinstance(channel, discord.TextChannel):
+        try:
+            async for candidate in channel.history(limit=1000):
+                matches = any(e.title == post.get("title") for e in candidate.embeds) or candidate.content.startswith(f'**{post.get("title", "")}**')
+                if matches:
+                    message = candidate
+                    break
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+    if message is not None:
+        await message.edit(content=None if embed else content[:2000], embed=embed)
+        post["messageId"] = str(message.id)
+        if thread is not None:
+            post["threadId"] = str(thread.id)
+        return True, "updated"
+    message, thread = await _send_partner_post(channel, post)
+    if message is not None:
+        post["messageId"] = str(message.id)
+    if thread is not None:
+        post["threadId"] = str(thread.id)
+    post["channelId"] = str(channel.id)
+    return True, "reposted"
 
 
 class PartnerManageSelect(discord.ui.Select):
@@ -4131,14 +4206,32 @@ class PartnerUpdateModal(discord.ui.Modal):
         state = await self.bot.partner_posts_store.get(str(self.guild_id), {})
         if not isinstance(state, dict):
             return await interaction.response.send_message("Partner listings could not be loaded.", ephemeral=True)
-        found = False
-        for collection in ("published", "drafts"):
-            for post in state.get(collection, []):
-                if isinstance(post, dict) and str(post.get("id")) == self.post_id:
-                    post.update({"title": title[:100], "description": description[:1500], "link": link[:500], "partnerRep": str(self.partner_rep.value or "").strip()[:100], "updatedAt": int(time.time())})
-                    found = True
-        if not found:
+        target = None
+        collection_name = None
+        for name in ("published", "drafts"):
+            for item in state.get(name, []):
+                if isinstance(item, dict) and str(item.get("id")) == self.post_id:
+                    target = item
+                    collection_name = name
+                    break
+            if target:
+                break
+        if target is None:
             return await interaction.response.send_message("That partner listing no longer exists. Run /partners list again.", ephemeral=True)
+        target.update({"title": title[:100], "description": description[:1500], "link": link[:500], "partnerRep": str(self.partner_rep.value or "").strip()[:100], "updatedAt": int(time.time())})
+        if collection_name == "published" and not target.get("savedOnly"):
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                updated, result = await _update_partner_discord_post(self.bot, self.guild_id, target)
+            except discord.Forbidden:
+                return await interaction.followup.send("I don't have permission to edit the original partner post. Check View Channel, Read Message History, and Manage Messages permissions.", ephemeral=True)
+            except discord.HTTPException as exc:
+                return await interaction.followup.send(f"Discord couldn't update the partner post: {exc}", ephemeral=True)
+            if not updated:
+                return await interaction.followup.send(result, ephemeral=True)
+            await self.bot.partner_posts_store.set(str(self.guild_id), state)
+            word = "updated" if result == "updated" else "reposted because the original Discord post could not be located"
+            return await interaction.followup.send(f"**{title}** was {word}. The website listing will update automatically.", ephemeral=True)
         await self.bot.partner_posts_store.set(str(self.guild_id), state)
         await interaction.response.send_message(f"Updated **{title}**. The website listing will update automatically.", ephemeral=True)
 
@@ -4172,12 +4265,16 @@ class PartnerManageView(discord.ui.View):
         if error:
             return await interaction.followup.send(error, ephemeral=True)
         try:
-            await _send_partner_post(channel, post)
+            message, thread = await _send_partner_post(channel, post)
         except discord.Forbidden:
             return await interaction.followup.send("I don't have permission to post in the configured partner channel.", ephemeral=True)
         except discord.HTTPException as exc:
             return await interaction.followup.send(f"Discord couldn't send that partner post: {exc}", ephemeral=True)
         post.update({"savedOnly": False, "channelId": channel_id, "publishedAt": int(time.time())})
+        if message is not None:
+            post["messageId"] = str(message.id)
+        if thread is not None:
+            post["threadId"] = str(thread.id)
         await self.bot.partner_posts_store.set(str(self.guild_id), state)
         await interaction.followup.send(f'**{post.get("title", "Partner server")}** was sent to {channel.mention}.', ephemeral=True)
 
