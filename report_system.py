@@ -236,7 +236,7 @@ class ReportCog(commands.Cog):
         await interaction.response.send_message("Your report has been submitted to the staff team.", ephemeral=True)
 
     async def finish_report(self, interaction, report, outcome):
-        await self.reports.update_one({"_id": report["_id"]}, {"$set": {"status": "closed", "outcome": outcome, "handled_by": str(interaction.user.id), "handled_at": int(time.time())}})
+        await self.reports.delete_one({"_id": report["_id"]})
         channel = interaction.guild.get_channel(int(report.get("channel_id") or 0))
         if channel:
             try:
