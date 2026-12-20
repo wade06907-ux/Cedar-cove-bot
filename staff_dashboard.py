@@ -3915,9 +3915,16 @@ class PartnerPostModal(discord.ui.Modal):
             max_length=500,
             required=False,
         )
+        self.partner_rep = discord.ui.TextInput(
+            label="Partner rep username (optional)",
+            placeholder="Enter the partner representative's username",
+            max_length=100,
+            required=False,
+        )
         self.add_item(self.post_title)
         self.add_item(self.description)
         self.add_item(self.invite_link)
+        self.add_item(self.partner_rep)
 
     async def on_submit(self, interaction: discord.Interaction):
         title = str(self.post_title.value).strip()
@@ -3933,6 +3940,7 @@ class PartnerPostModal(discord.ui.Modal):
             "title": title[:100],
             "description": description[:1500],
             "link": link[:500],
+            "partnerRep": str(self.partner_rep.value or "").strip()[:100],
             "style": self.post_style,
             "createdAt": int(time.time()),
             "createdBy": str(interaction.user.id),
@@ -4095,6 +4103,39 @@ class PartnerManageSelect(discord.ui.Select):
         )
 
 
+class PartnerUpdateModal(discord.ui.Modal):
+    def __init__(self, bot, guild_id: int, post: dict):
+        super().__init__(title="Update partner information")
+        self.bot, self.guild_id, self.post_id = bot, guild_id, str(post.get("id"))
+        self.post_title = discord.ui.TextInput(label="Partner server name", default=str(post.get("title") or "")[:100], max_length=100)
+        self.description = discord.ui.TextInput(label="Description", default=str(post.get("description") or "")[:1500], style=discord.TextStyle.paragraph, max_length=1500)
+        self.invite_link = discord.ui.TextInput(label="Invite link (optional)", default=str(post.get("link") or "")[:500], max_length=500, required=False)
+        self.partner_rep = discord.ui.TextInput(label="Partner rep username (optional)", default=str(post.get("partnerRep") or "")[:100], max_length=100, required=False)
+        for field in (self.post_title, self.description, self.invite_link, self.partner_rep):
+            self.add_item(field)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        title = str(self.post_title.value).strip()
+        description = str(self.description.value).strip()
+        link = str(self.invite_link.value or "").strip()
+        parsed = urlparse(link) if link else None
+        if link and (parsed.scheme != "https" or not parsed.netloc):
+            return await interaction.response.send_message("Enter a valid invite link beginning with https://.", ephemeral=True)
+        state = await self.bot.partner_posts_store.get(str(self.guild_id), {})
+        if not isinstance(state, dict):
+            return await interaction.response.send_message("Partner listings could not be loaded.", ephemeral=True)
+        found = False
+        for collection in ("published", "drafts"):
+            for post in state.get(collection, []):
+                if isinstance(post, dict) and str(post.get("id")) == self.post_id:
+                    post.update({"title": title[:100], "description": description[:1500], "link": link[:500], "partnerRep": str(self.partner_rep.value or "").strip()[:100], "updatedAt": int(time.time())})
+                    found = True
+        if not found:
+            return await interaction.response.send_message("That partner listing no longer exists. Run /partners list again.", ephemeral=True)
+        await self.bot.partner_posts_store.set(str(self.guild_id), state)
+        await interaction.response.send_message(f"Updated **{title}**. The website listing will update automatically.", ephemeral=True)
+
+
 class PartnerManageView(discord.ui.View):
     def __init__(self, bot, guild_id, owner_id, posts):
         super().__init__(timeout=300)
@@ -4132,6 +4173,17 @@ class PartnerManageView(discord.ui.View):
         post.update({"savedOnly": False, "channelId": channel_id, "publishedAt": int(time.time())})
         await self.bot.partner_posts_store.set(str(self.guild_id), state)
         await interaction.followup.send(f'**{post.get("title", "Partner server")}** was sent to {channel.mention}.', ephemeral=True)
+
+    @discord.ui.button(label="Update", style=discord.ButtonStyle.primary, row=1)
+    async def update_saved(self, interaction, button):
+        if not self.selected_id:
+            return await interaction.response.send_message("Choose a partner from the dropdown first.", ephemeral=True)
+        state = await self.bot.partner_posts_store.get(str(self.guild_id), {})
+        posts = (state.get("published", []) + state.get("drafts", [])) if isinstance(state, dict) else []
+        post = next((x for x in posts if isinstance(x, dict) and str(x.get("id")) == self.selected_id), None)
+        if not post:
+            return await interaction.response.send_message("That partner listing no longer exists.", ephemeral=True)
+        await interaction.response.send_modal(PartnerUpdateModal(self.bot, self.guild_id, post))
 
     @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger, row=1)
     async def delete_saved(self, interaction, button):
@@ -4185,6 +4237,7 @@ async def public_partners(request):
             "title": title,
             "description": description,
             "link": str(post.get("link") or ""),
+            "partnerRep": str(post.get("partnerRep") or ""),
             "publishedAt": post.get("publishedAt"),
         })
     items.sort(key=lambda item: int(item.get("publishedAt") or 0), reverse=True)
@@ -4270,5 +4323,31 @@ def setup_staff(bot, get_store, logger):
                 view=view,
                 ephemeral=True,
             )
+
+        @partners_group.command(name="update", description="Update an existing partner listing.")
+        async def update_partner(interaction: discord.Interaction):
+            guild = interaction.guild
+            if guild is None:
+                return await interaction.response.send_message("Use this command inside a server.", ephemeral=True)
+            config = await bot.staff_dashboard_store.get(str(guild.id), {})
+            ladder = (((config.get("modules") or {}).get("staff_ladder") or {}).get("items") or [])
+            ladder_role_ids = {str(x.get("roleId")) for x in ladder if isinstance(x, dict) and str(x.get("roleId") or "").isdigit()}
+            is_manager = (
+                guild.owner_id == interaction.user.id
+                or interaction.user.guild_permissions.administrator
+                or interaction.user.guild_permissions.manage_guild
+                or any(str(role.id) in ladder_role_ids or re.sub(r"[^a-z0-9]+", " ", role.name.casefold()).strip() in {"owner", "co owner", "admin", "administrator"} for role in getattr(interaction.user, "roles", []))
+            )
+            if not is_manager:
+                return await interaction.response.send_message("Only server management or configured staff can update partner posts.", ephemeral=True)
+            state = await bot.partner_posts_store.get(str(guild.id), {})
+            posts = [x for x in (state.get("published", []) + state.get("drafts", [])) if isinstance(x, dict) and x.get("id")] if isinstance(state, dict) else []
+            if not posts:
+                return await interaction.response.send_message("There are no partner listings to update. Use /new-partners first.", ephemeral=True)
+            view = PartnerManageView(bot, guild.id, interaction.user.id, posts)
+            for item in view.children:
+                if isinstance(item, discord.ui.Button):
+                    item.disabled = True
+            await interaction.response.send_message("Choose a partner listing, then press **Update**.", view=view, ephemeral=True)
 
         bot.tree.add_command(partners_group)
