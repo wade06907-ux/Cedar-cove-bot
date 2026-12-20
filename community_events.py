@@ -129,10 +129,7 @@ class EventRSVPView(discord.ui.View):
             await interaction.followup.send("Discord couldn't end the event. Please try again.", ephemeral=True)
             return
 
-        await collection.update_one(
-            {"_id": event["_id"], "status": "scheduled"},
-            {"$set": {"status": "ended", "ended_at": _utc_now(), "ended_by": interaction.user.id}},
-        )
+        await collection.delete_one({"_id": event["_id"]})
         updated = dict(event)
         updated["status"] = "ended"
         embed = _event_embed(updated)
@@ -356,10 +353,7 @@ async def event_cancel(interaction: discord.Interaction, event_id: str):
         await interaction.followup.send("Discord couldn't end the event. Please try again.", ephemeral=True)
         return
 
-    await interaction.client.community_events.update_one(
-        {"_id": event["_id"], "status": "scheduled"},
-        {"$set": {"status": "ended", "ended_at": _utc_now(), "ended_by": interaction.user.id}},
-    )
+    await interaction.client.community_events.delete_one({"_id": event["_id"]})
     channel = interaction.guild.get_channel(event["channel_id"])
     if isinstance(channel, discord.TextChannel):
         try:
