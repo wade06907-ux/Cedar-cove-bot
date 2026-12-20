@@ -4062,15 +4062,16 @@ async def _resolve_partner_channel(bot, guild_id):
 
 
 def _partner_post_payload(post):
+    embed = discord.Embed(
+        title=str(post.get("title") or "Partner server")[:256],
+        description=str(post.get("description") or "")[:4096],
+        color=discord.Color.blurple(),
+    )
     rep = str(post.get("partnerRep") or "").strip() or "Not provided"
     link = str(post.get("link") or "").strip() or "Not provided"
-    content = (
-        f'**Heading**\n{post.get("title", "Partner server")}\n\n'
-        f'**Message**\n{post.get("description", "")}\n\n'
-        f'**Rep**\n{rep}\n\n'
-        f'**Invite link**\n{link}'
-    )
-    return content, None
+    embed.add_field(name="Rep", value=rep[:1024], inline=True)
+    embed.add_field(name="Invite link", value=link[:1024], inline=True)
+    return None, embed
 
 
 async def _send_partner_post(channel, post, plain_content=None):
@@ -4138,7 +4139,7 @@ async def _update_partner_discord_post(bot, guild_id, post):
         except (discord.Forbidden, discord.HTTPException):
             pass
     if message is not None:
-        await message.edit(content=content[:2000], embeds=[])
+        await message.edit(content=None, embed=embed)
         post["messageId"] = str(message.id)
         if thread is not None:
             post["threadId"] = str(thread.id)
