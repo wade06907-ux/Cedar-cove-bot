@@ -4063,22 +4063,14 @@ async def _resolve_partner_channel(bot, guild_id):
 
 def _partner_post_payload(post):
     rep = str(post.get("partnerRep") or "").strip() or "Not provided"
-    link = str(post.get("link") or "").strip()
-    content = f'**{post.get("title", "Partner server")}**\n\n**Message**\n{post.get("description", "")}\n\n**Rep**\n{rep}'
-    if link:
-        content += f'\n\n**Invite link**\n{link}'
-    embed = None
-    if post.get("style") == "embed":
-        embed = discord.Embed(
-            title=post.get("title") or "Partner server",
-            description=post.get("description") or "",
-            color=discord.Color.from_rgb(30, 75, 48),
-        )
-        embed.add_field(name="Rep", value=rep, inline=True)
-        if link:
-            embed.add_field(name="Invite link", value=link, inline=False)
-        embed.set_footer(text="Cedar Cove • Community Partners")
-    return content, embed
+    link = str(post.get("link") or "").strip() or "Not provided"
+    content = (
+        f'**Heading**\n{post.get("title", "Partner server")}\n\n'
+        f'**Message**\n{post.get("description", "")}\n\n'
+        f'**Rep**\n{rep}\n\n'
+        f'**Invite link**\n{link}'
+    )
+    return content, None
 
 
 async def _send_partner_post(channel, post, plain_content=None):
@@ -4146,18 +4138,12 @@ async def _update_partner_discord_post(bot, guild_id, post):
         except (discord.Forbidden, discord.HTTPException):
             pass
     if message is not None:
-        await message.edit(content=None if embed else content[:2000], embed=embed)
+        await message.edit(content=content[:2000], embeds=[])
         post["messageId"] = str(message.id)
         if thread is not None:
             post["threadId"] = str(thread.id)
         return True, "updated"
-    message, thread = await _send_partner_post(channel, post)
-    if message is not None:
-        post["messageId"] = str(message.id)
-    if thread is not None:
-        post["threadId"] = str(thread.id)
-    post["channelId"] = str(channel.id)
-    return True, "reposted"
+    return False, "I couldn't locate the original Discord post, so I left the channel untouched. Please check the saved channel/message ID before trying again."
 
 
 class PartnerManageSelect(discord.ui.Select):
