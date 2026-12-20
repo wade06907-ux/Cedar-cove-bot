@@ -4062,15 +4062,18 @@ async def _resolve_partner_channel(bot, guild_id):
 
 
 def _partner_post_payload(post):
-    rep = str(post.get("partnerRep") or "").strip() or "Not provided"
-    link = str(post.get("link") or "").strip() or "Not provided"
-    content = (
-        f'{str(post.get("title") or "Partner server").strip()}\n'
-        f'{str(post.get("description") or "").strip()}\n\n'
-        f'Rep: {rep}\n'
-        f'Invite link: {link}'
-    )
-    return content, None
+    title = str(post.get("title") or "Partner server").strip()
+    description = str(post.get("description") or "").strip()
+    rep = str(post.get("partnerRep") or "").strip()
+    link = str(post.get("link") or "").strip()
+    parts = [title]
+    if description:
+        parts.extend(["", description])
+    if rep:
+        parts.extend(["", rep])
+    if link:
+        parts.append(link)
+    return "\n".join(parts), None
 
 async def _send_partner_post(channel, post, plain_content=None):
     content, embed = _partner_post_payload(post)
