@@ -97,7 +97,6 @@ class SendChannelSelect(discord.ui.ChannelSelect):
             return await interaction.response.send_message("Add at least one role before sending.", ephemeral=True)
         panel_id = self.builder.draft_id or str(ObjectId())
         document = {
-            "_id": panel_id,
             "guild_id": str(interaction.guild.id),
             "channel_id": str(channel.id),
             "roles": self.builder.roles.copy(),
@@ -159,7 +158,6 @@ class SelfRoleBuilderView(discord.ui.View):
         await self.collection.update_one(
             {"_id": self.draft_id},
             {"$set": {
-                "_id": self.draft_id,
                 "guild_id": str(interaction.guild.id),
                 "roles": self.roles.copy(),
                 "created_by": str(interaction.user.id),
