@@ -135,11 +135,9 @@ class SelfRoleBuilderView(discord.ui.View):
 
     @discord.ui.button(label="Add Role", emoji="➕", style=discord.ButtonStyle.primary, row=0)
     async def add_role(self, interaction, button):
-        await interaction.response.send_message("Choose the role, then enter its emoji:", view=discord.ui.View(timeout=180), ephemeral=True)
-        msg = await interaction.original_response()
         select_view = discord.ui.View(timeout=180)
         select_view.add_item(BuilderRoleSelect(self))
-        await msg.edit(view=select_view)
+        await interaction.response.send_message("Choose the role, then enter its emoji:", view=select_view, ephemeral=True)
 
     @discord.ui.button(label="Send Panel", emoji="📨", style=discord.ButtonStyle.success, row=0)
     async def send_panel(self, interaction, button):
