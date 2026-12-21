@@ -95,15 +95,16 @@ class SendChannelSelect(discord.ui.ChannelSelect):
         channel = self.values[0]
         if not self.builder.roles:
             return await interaction.response.send_message("Add at least one role before sending.", ephemeral=True)
-        panel_id = str(ObjectId())
+        panel_id = self.builder.draft_id or str(ObjectId())
         document = {
             "_id": panel_id,
             "guild_id": str(interaction.guild.id),
             "channel_id": str(channel.id),
             "roles": self.builder.roles.copy(),
             "created_by": str(interaction.user.id),
+            "status": "published",
         }
-        await self.builder.collection.insert_one(document)
+        await self.builder.collection.update_one({"_id": panel_id}, {"$set": document}, upsert=True)
         view = SelfRolePanelView(self.builder.collection, panel_id, document["roles"])
         try:
             message = await channel.send(panel_text(), view=view)
@@ -122,6 +123,7 @@ class SelfRoleBuilderView(discord.ui.View):
         self.collection = collection
         self.author_id = author_id
         self.roles = list(roles or [])
+        self.draft_id = None
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.author_id:
@@ -148,10 +150,42 @@ class SelfRoleBuilderView(discord.ui.View):
         view.add_item(SendChannelSelect(self))
         await interaction.response.send_message("Choose the channel for this panel:", view=view, ephemeral=True)
 
-    @discord.ui.button(label="Add New Panel", emoji="🆕", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(label="Save Panel", emoji="💾", style=discord.ButtonStyle.success, row=1)
+    async def save_panel(self, interaction, button):
+        if not self.roles:
+            return await interaction.response.send_message("Add at least one role before saving.", ephemeral=True)
+        if not self.draft_id:
+            self.draft_id = str(ObjectId())
+        await self.collection.update_one(
+            {"_id": self.draft_id},
+            {"$set": {
+                "_id": self.draft_id,
+                "guild_id": str(interaction.guild.id),
+                "roles": self.roles.copy(),
+                "created_by": str(interaction.user.id),
+                "status": "draft",
+            }},
+            upsert=True,
+        )
+        await interaction.response.send_message("Panel saved. You can send it now or create another panel.", ephemeral=True)
+
+    @discord.ui.button(label="Add New Panel", emoji="🆕", style=discord.ButtonStyle.secondary, row=2)
     async def new_panel(self, interaction, button):
+        if self.roles and not self.draft_id:
+            self.draft_id = str(ObjectId())
+            await self.collection.update_one(
+                {"_id": self.draft_id},
+                {"$set": {
+                    "_id": self.draft_id,
+                    "guild_id": str(interaction.guild.id),
+                    "roles": self.roles.copy(),
+                    "created_by": str(interaction.user.id),
+                    "status": "draft",
+                }},
+                upsert=True,
+            )
         await interaction.response.send_message(
-            "A separate new panel is ready. Your saved and existing panels will stay unchanged.",
+            "A separate new panel is ready. Your previous panel has been saved and will not be overwritten.",
             view=SelfRoleBuilderView(self.bot, self.collection, self.author_id),
             ephemeral=True,
         )
