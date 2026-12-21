@@ -3332,6 +3332,8 @@ class MegaBot(commands.Bot):
         await setup_report_system(self, cedar_cove_db)
         from global_staff_roles import setup_global_staff_roles
         setup_global_staff_roles(self, cedar_cove_db)
+        from self_roles import setup_self_roles
+        await setup_self_roles(self, cedar_cove_db)
         if not self._temporary_ban_task:
             self._temporary_ban_task = asyncio.create_task(temporary_ban_expiry_loop(self))
 
@@ -4328,6 +4330,15 @@ class UnifiedSetupView(discord.ui.View):
     @discord.ui.button(label="Community Events", emoji="📅", style=discord.ButtonStyle.secondary, row=1)
     async def events(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_message("Community event creation and management are available with the event commands.", ephemeral=True)
+
+    @discord.ui.button(label="Self Roles", emoji="🎭", style=discord.ButtonStyle.secondary, row=2)
+    async def self_roles(self, interaction: discord.Interaction, button: discord.ui.Button):
+        from self_roles import open_self_role_setup
+        collection = getattr(bot, "self_role_panels_collection", None)
+        if collection is None:
+            await interaction.response.send_message("Self-role storage isn't ready. Try again shortly.", ephemeral=True)
+            return
+        await open_self_role_setup(interaction, bot, collection)
 
 
 @bot.tree.command(name="claim", description="Claim this ticket")
