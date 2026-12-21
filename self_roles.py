@@ -167,12 +167,12 @@ class SelfRoleBuilderView(discord.ui.View):
 
     @discord.ui.button(label="Add New Panel", emoji="🆕", style=discord.ButtonStyle.secondary, row=2)
     async def new_panel(self, interaction, button):
-        if self.roles and not self.draft_id:
-            self.draft_id = str(ObjectId())
+        if self.roles:
+            if not self.draft_id:
+                self.draft_id = str(ObjectId())
             await self.collection.update_one(
                 {"_id": self.draft_id},
                 {"$set": {
-                    "_id": self.draft_id,
                     "guild_id": str(interaction.guild.id),
                     "roles": self.roles.copy(),
                     "created_by": str(interaction.user.id),
