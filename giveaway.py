@@ -1,12 +1,15 @@
 import asyncio
 import re
 import secrets
+import datetime as dt
 
 import discord
 from discord import app_commands
 
 THANK_YOU_CHANNEL_ID = 1566446172753633380
 GIVEAWAY_LOCKS = {}
+GIVEAWAY_TASKS = {}
+GIVEAWAYS_COLLECTION = None
 
 
 async def delete_existing_giveaways(guild):
@@ -49,12 +52,15 @@ def parse_duration(value: str) -> int:
 
 
 class GiveawayControlView(discord.ui.View):
-    def __init__(self, owner_id: int, cancel_event: asyncio.Event):
+    def __init__(self):
         super().__init__(timeout=None)
-        self.owner_id = owner_id
-        self.cancel_event = cancel_event
 
-    @discord.ui.button(label="Cancel Giveaway", style=discord.ButtonStyle.danger, emoji="🛑")
+    @discord.ui.button(
+        label="Cancel Giveaway",
+        style=discord.ButtonStyle.danger,
+        emoji="🛑",
+        custom_id="cedarcove:giveaway:cancel",
+    )
     async def cancel_giveaway(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not interaction.user.guild_permissions.manage_guild:
             await interaction.response.send_message(
@@ -62,7 +68,20 @@ class GiveawayControlView(discord.ui.View):
                 ephemeral=True,
             )
             return
-        self.cancel_event.set()
+        collection = getattr(interaction.client, "giveaways_collection", None)
+        if collection is None:
+            await interaction.response.send_message("Giveaway storage is unavailable.", ephemeral=True)
+            return
+        result = await collection.update_one(
+            {"message_id": interaction.message.id, "status": "active"},
+            {"$set": {"status": "cancelled", "cancelled_by": interaction.user.id}},
+        )
+        if not result.matched_count:
+            await interaction.response.send_message("This giveaway is no longer active.", ephemeral=True)
+            return
+        task_info = GIVEAWAY_TASKS.get(interaction.message.id)
+        if task_info:
+            task_info["cancel_event"].set()
         for item in self.children:
             item.disabled = True
         await interaction.response.edit_message(view=self)
@@ -116,8 +135,20 @@ async def finish_giveaway(bot, channel_id: int, message_id: int, duration: int,
             )
 
         await message.edit(embed=embed, view=None)
+        if GIVEAWAYS_COLLECTION is not None:
+            await GIVEAWAYS_COLLECTION.update_one(
+                {"message_id": message_id},
+                {"$set": {"status": "cancelled" if cancelled else "ended",
+                          "ended_at": dt.datetime.now(dt.timezone.utc)}},
+            )
     except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-        return
+        if GIVEAWAYS_COLLECTION is not None:
+            await GIVEAWAYS_COLLECTION.update_one(
+                {"message_id": message_id},
+                {"$set": {"status": "unavailable"}},
+            )
+    finally:
+        GIVEAWAY_TASKS.pop(message_id, None)
 
 
 class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
@@ -186,7 +217,7 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
         await interaction.response.defer(ephemeral=True)
         await delete_existing_giveaways(interaction.guild)
         cancel_event = asyncio.Event()
-        view = GiveawayControlView(interaction.user.id, cancel_event)
+        view = GiveawayControlView()
         try:
             message = await interaction.channel.send(
                 embed=embed,
@@ -201,12 +232,31 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
             )
             return
 
-        interaction.client.loop.create_task(
+        end_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=seconds)
+        if GIVEAWAYS_COLLECTION is not None:
+            await GIVEAWAYS_COLLECTION.insert_one({
+                "guild_id": interaction.guild_id,
+                "channel_id": interaction.channel_id,
+                "message_id": message.id,
+                "host_id": interaction.user.id,
+                "sponsor": sponsor,
+                "title": title,
+                "prize": prize,
+                "duration": duration_text,
+                "winner_count": winner_count,
+                "emoji": emoji_text,
+                "claim_instructions": claim_instructions,
+                "created_at": dt.datetime.now(dt.timezone.utc),
+                "end_at": end_at,
+                "status": "active",
+            })
+        task = interaction.client.loop.create_task(
             finish_giveaway(
                 interaction.client, interaction.channel_id, message.id, seconds,
                 winner_count, emoji_text, claim_instructions, cancel_event,
             )
         )
+        GIVEAWAY_TASKS[message.id] = {"task": task, "cancel_event": cancel_event}
         thank_you_channel = interaction.guild.get_channel(THANK_YOU_CHANNEL_ID)
         if thank_you_channel is None:
             try:
@@ -228,7 +278,42 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
         )
 
 
-def setup_giveaway(bot):
+async def restore_active_giveaways(bot):
+    await bot.wait_until_ready()
+    collection = bot.giveaways_collection
+    cursor = collection.find({"status": {"$in": ["active", "cancelled"]}})
+    async for giveaway in cursor:
+        message_id = int(giveaway["message_id"])
+        if message_id in GIVEAWAY_TASKS:
+            continue
+        end_at = giveaway.get("end_at")
+        remaining = max(0, (end_at - dt.datetime.now(dt.timezone.utc)).total_seconds()) if end_at else 0
+        cancel_event = asyncio.Event()
+        if giveaway.get("status") == "cancelled":
+            cancel_event.set()
+        task = bot.loop.create_task(
+            finish_giveaway(
+                bot,
+                int(giveaway["channel_id"]),
+                message_id,
+                int(remaining),
+                int(giveaway.get("winner_count", 1)),
+                str(giveaway.get("emoji", "🎉")),
+                str(giveaway.get("claim_instructions", "Please contact the giveaway host to claim your prize.")),
+                cancel_event,
+            )
+        )
+        GIVEAWAY_TASKS[message_id] = {"task": task, "cancel_event": cancel_event}
+
+
+def setup_giveaway(bot, giveaways_collection):
+    global GIVEAWAYS_COLLECTION
+    GIVEAWAYS_COLLECTION = giveaways_collection
+    bot.giveaways_collection = giveaways_collection
+    bot.add_view(GiveawayControlView())
+    if not getattr(bot, "_giveaway_restore_task", None):
+        bot._giveaway_restore_task = bot.loop.create_task(restore_active_giveaways(bot))
+
     @bot.tree.command(name="giveaway", description="Create and post a Cedar Cove giveaway")
     @app_commands.guild_only()
     @app_commands.default_permissions(manage_guild=True)
