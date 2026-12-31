@@ -7,7 +7,7 @@ SPONSOR_CHANNEL_ID = 1535041792188096522
 
 
 def parse_duration(value: str) -> int:
-    match = re.fullmatch(r"\\s*(\\d+)\\s*([mhd])\\s*", value.lower())
+    match = re.fullmatch(r"\s*(\d+)\s*([mhd])\s*", value.lower())
     if not match:
         raise ValueError("Use a duration such as 30m, 2h, or 1d.")
     amount = int(match.group(1))
