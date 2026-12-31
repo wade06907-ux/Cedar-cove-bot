@@ -89,7 +89,7 @@ async def finish_giveaway(bot, channel_id: int, message_id: int, duration: int,
         embed = discord.Embed.from_dict(message.embeds[0].to_dict())
         if cancelled:
             embed.color = discord.Color.red()
-            embed.description = (embed.description or "") + "\n\n🛑 **Giveaway cancelled.**"
+            embed.description = (embed.description or "") + "\n\n🛑 Giveaway cancelled."
         else:
             reaction = next(
                 (r for r in message.reactions if str(r.emoji) == emoji_text),
@@ -106,13 +106,13 @@ async def finish_giveaway(bot, channel_id: int, message_id: int, duration: int,
                 mentions = ", ".join(user.mention for user in winners)
                 winner_text = f"🏆 Winner{'s' if len(winners) != 1 else ''}: {mentions}"
                 claim_text = claim_instructions or "Please contact the giveaway host to claim your prize."
-                winner_text += f"\n🎁 **How to claim:** {claim_text}"
+                winner_text += f"\n🎁 How to claim: {claim_text}"
             else:
                 winner_text = "Nobody entered this giveaway, so there is no winner."
 
             embed.color = discord.Color.gold()
             embed.description = (embed.description or "") + (
-                f"\n\n🎉 **Giveaway ended!**\n{winner_text}"
+                f"\n\n🎉 Giveaway ended!\n{winner_text}"
             )
 
         await message.edit(embed=embed, view=None)
