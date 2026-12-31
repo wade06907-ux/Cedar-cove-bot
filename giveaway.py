@@ -48,19 +48,13 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
         default="🎉",
         max_length=100,
     )
-    sponsor = discord.ui.TextInput(
-        label="Sponsor username",
-        placeholder="Who is sponsoring this giveaway?",
-        max_length=100,
-    )
-
     def __init__(self):
         super().__init__(timeout=300)
 
     async def on_submit(self, interaction: discord.Interaction):
         title = str(self.giveaway_title).strip()
         prize = str(self.prize).strip()
-        sponsor = str(self.sponsor).strip()
+        sponsor = interaction.user.display_name
         emoji_text = str(self.join_emoji).strip()
         try:
             seconds = parse_duration(str(self.duration))
