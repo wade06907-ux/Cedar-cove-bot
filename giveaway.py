@@ -104,7 +104,7 @@ async def finish_giveaway(bot, channel_id: int, message_id: int, duration: int,
             if entrants:
                 winners = secrets.SystemRandom().sample(entrants, min(winner_count, len(entrants)))
                 mentions = ", ".join(user.mention for user in winners)
-                winner_text = f"🏆 **Winner{'s' if len(winners) != 1 else ''}:** {mentions}"
+                winner_text = f"🏆 Winner{'s' if len(winners) != 1 else ''}: {mentions}"
                 claim_text = claim_instructions or "Please contact the giveaway host to claim your prize."
                 winner_text += f"\n🎁 **How to claim:** {claim_text}"
             else:
@@ -174,11 +174,11 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
         embed = discord.Embed(
             title=title,
             description=(
-                f"React with {emoji_text} below to enter!\\n\\n"
-                f"**Prize:** {prize}\\n"
-                f"**Duration:** {duration_text}\\n"
-                f"**Winners:** {winner_count}\\n\\n"
-                f"*Big thanks to {sponsor} for sponsoring this one!*"
+                f"React with {emoji_text} below to enter!\n\n"
+                f"Prize: {prize}\n"
+                f"Duration: {duration_text}\n"
+                f"Winners: {winner_count}\n\n"
+                f"Big thanks to {sponsor} for sponsoring this one!"
             ),
             color=discord.Color.from_rgb(190, 190, 190),
         )
