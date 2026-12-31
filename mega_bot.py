@@ -3335,7 +3335,7 @@ class MegaBot(commands.Bot):
         from self_roles import setup_self_roles
         await setup_self_roles(self, cedar_cove_db)
         from giveaway import setup_giveaway
-        setup_giveaway(self)
+        await setup_giveaway(self, cedar_cove_db)
         if not self._temporary_ban_task:
             self._temporary_ban_task = asyncio.create_task(temporary_ban_expiry_loop(self))
 
@@ -4332,6 +4332,18 @@ class UnifiedSetupView(discord.ui.View):
     @discord.ui.button(label="Community Events", emoji="📅", style=discord.ButtonStyle.secondary, row=1)
     async def events(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_message("Community event creation and management are available with the event commands.", ephemeral=True)
+
+    @discord.ui.button(label="Giveaways", emoji="🎉", style=discord.ButtonStyle.secondary, row=2)
+    async def giveaways(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = getattr(bot, "giveaway_setup_view", None)
+        if view is None:
+            await interaction.response.send_message("Giveaway settings aren't ready yet. Try again shortly.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "## Giveaway Settings\\nChoose how long new giveaways should stay open before the bot randomly selects a winner.",
+            view=view,
+            ephemeral=True,
+        )
 
     @discord.ui.button(label="Self Roles", emoji="🎭", style=discord.ButtonStyle.secondary, row=2)
     async def self_roles(self, interaction: discord.Interaction, button: discord.ui.Button):
