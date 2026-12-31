@@ -287,6 +287,8 @@ async def restore_active_giveaways(bot):
         if message_id in GIVEAWAY_TASKS:
             continue
         end_at = giveaway.get("end_at")
+        if end_at and end_at.tzinfo is None:
+            end_at = end_at.replace(tzinfo=dt.timezone.utc)
         remaining = max(0, (end_at - dt.datetime.now(dt.timezone.utc)).total_seconds()) if end_at else 0
         cancel_event = asyncio.Event()
         if giveaway.get("status") == "cancelled":
