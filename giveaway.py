@@ -120,91 +120,6 @@ async def finish_giveaway(bot, channel_id: int, message_id: int, duration: int,
         return
 
 
-class ClaimInstructionsModal(discord.ui.Modal, title="Prize Collection Instructions"):
-    instructions = discord.ui.TextInput(
-        label="Where should winners go to claim?",
-        placeholder="Winners should go to the prize-claim channel.",
-        default="<#1535041792188096522>",
-        style=discord.TextStyle.paragraph,
-        required=False,
-        max_length=1000,
-    )
-
-    def __init__(self, giveaway_title: str, prize: str, seconds: int,
-                 duration_text: str, winner_count: int, emoji_text: str,
-                 emoji: discord.PartialEmoji, sponsor: str):
-        super().__init__(timeout=300)
-        self.giveaway_title = giveaway_title
-        self.prize = prize
-        self.seconds = seconds
-        self.duration_text = duration_text
-        self.winner_count = winner_count
-        self.emoji_text = emoji_text
-        self.emoji = emoji
-        self.sponsor = sponsor
-
-    async def on_submit(self, interaction: discord.Interaction):
-        claim_instructions = str(self.instructions).strip()
-        embed = discord.Embed(
-            title=self.giveaway_title,
-            description=(
-                f"React with {self.emoji_text} below to enter!\n\n"
-                f"**Prize:** {self.prize}\n"
-                f"**Duration:** {self.duration_text}\n"
-                f"**Winners:** {self.winner_count}\n\n"
-                f"*Big thanks to {self.sponsor} for sponsoring this one!*"
-            ),
-            color=discord.Color.from_rgb(190, 190, 190),
-        )
-        embed.set_footer(text="Cedar Cove Giveaways")
-        await interaction.response.defer(ephemeral=True)
-        await delete_existing_giveaways(interaction.guild)
-
-        cancel_event = asyncio.Event()
-        view = GiveawayControlView(interaction.user.id, cancel_event)
-        try:
-            message = await interaction.channel.send(
-                embed=embed,
-                view=view,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            await message.add_reaction(self.emoji)
-        except (discord.Forbidden, discord.HTTPException):
-            await interaction.followup.send(
-                "I couldn't post the giveaway or add its entry reaction. Check my permissions and emoji access.",
-                ephemeral=True,
-            )
-            return
-
-        bot = interaction.client
-        bot.loop.create_task(
-            finish_giveaway(
-                bot, interaction.channel_id, message.id, self.seconds,
-                self.winner_count, str(self.emoji), claim_instructions, cancel_event,
-            )
-        )
-
-        thank_you_channel = interaction.guild.get_channel(THANK_YOU_CHANNEL_ID)
-        if thank_you_channel is None:
-            try:
-                thank_you_channel = await interaction.guild.fetch_channel(THANK_YOU_CHANNEL_ID)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                thank_you_channel = None
-        if thank_you_channel is not None:
-            try:
-                await thank_you_channel.send(
-                    f"Big thanks to **{self.sponsor}** for sponsoring this giveaway!",
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-            except (discord.Forbidden, discord.HTTPException):
-                pass
-
-        await interaction.followup.send(
-            f"Giveaway posted! It will automatically end in {self.duration_text}, randomly select up to {self.winner_count} winner(s), and update the original giveaway message.",
-            ephemeral=True,
-        )
-
-
 class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
     giveaway_title = discord.ui.TextInput(
         label="Giveaway title",
@@ -255,11 +170,61 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
             return
 
         duration_text = str(self.duration).strip().lower()
-        await interaction.response.send_modal(
-            ClaimInstructionsModal(
-                title, prize, seconds, duration_text, winner_count,
-                emoji_text, emoji, sponsor,
+        claim_instructions = "<#1535041792188096522>"
+        embed = discord.Embed(
+            title=title,
+            description=(
+                f"React with {emoji_text} below to enter!\\n\\n"
+                f"**Prize:** {prize}\\n"
+                f"**Duration:** {duration_text}\\n"
+                f"**Winners:** {winner_count}\\n\\n"
+                f"*Big thanks to {sponsor} for sponsoring this one!*"
+            ),
+            color=discord.Color.from_rgb(190, 190, 190),
+        )
+        embed.set_footer(text="Cedar Cove Giveaways")
+        await interaction.response.defer(ephemeral=True)
+        await delete_existing_giveaways(interaction.guild)
+        cancel_event = asyncio.Event()
+        view = GiveawayControlView(interaction.user.id, cancel_event)
+        try:
+            message = await interaction.channel.send(
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
             )
+            await message.add_reaction(emoji)
+        except (discord.Forbidden, discord.HTTPException):
+            await interaction.followup.send(
+                "I couldn't post the giveaway or add its entry reaction. Check my permissions and emoji access.",
+                ephemeral=True,
+            )
+            return
+
+        interaction.client.loop.create_task(
+            finish_giveaway(
+                interaction.client, interaction.channel_id, message.id, seconds,
+                winner_count, emoji_text, claim_instructions, cancel_event,
+            )
+        )
+        thank_you_channel = interaction.guild.get_channel(THANK_YOU_CHANNEL_ID)
+        if thank_you_channel is None:
+            try:
+                thank_you_channel = await interaction.guild.fetch_channel(THANK_YOU_CHANNEL_ID)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                thank_you_channel = None
+        if thank_you_channel is not None:
+            try:
+                await thank_you_channel.send(
+                    f"Big thanks to **{sponsor}** for sponsoring this giveaway!",
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+
+        await interaction.followup.send(
+            f"Giveaway posted! It will automatically end in {duration_text}, randomly select up to {winner_count} winner(s), and update the original giveaway message. Winners claim their prize in <#1535041792188096522>.",
+            ephemeral=True,
         )
 
 
