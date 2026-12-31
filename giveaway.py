@@ -9,7 +9,7 @@ THANK_YOU_CHANNEL_ID = 1566446172753633380
 
 
 def parse_duration(value: str) -> int:
-    match = re.fullmatch(r"\\s*(\\d+)\\s*([mhd])\\s*", value.lower())
+    match = re.fullmatch(r"\s*(\d+)\s*([mhd])\s*", value.lower())
     if not match:
         raise ValueError("Use a duration such as 30m, 2h, or 1d.")
     amount = int(match.group(1))
@@ -62,7 +62,7 @@ async def finish_giveaway(bot, channel_id: int, message_id: int, duration: int,
         embed = discord.Embed.from_dict(message.embeds[0].to_dict())
         if cancelled:
             embed.color = discord.Color.red()
-            embed.description = (embed.description or "") + "\\n\\n🛑 **Giveaway cancelled.**"
+            embed.description = (embed.description or "") + "\n\n🛑 **Giveaway cancelled.**"
         else:
             reaction = next(
                 (r for r in message.reactions if str(r.emoji) == emoji_text),
@@ -83,11 +83,9 @@ async def finish_giveaway(bot, channel_id: int, message_id: int, duration: int,
 
             embed.color = discord.Color.gold()
             embed.description = (embed.description or "") + (
-                f"\\n\\n🎉 **Giveaway ended!**\\n{winner_text}"
+                f"\n\n🎉 **Giveaway ended!**\n{winner_text}"
             )
 
-        for item in getattr(message, "components", []):
-            pass
         await message.edit(embed=embed, view=None)
     except (discord.NotFound, discord.Forbidden, discord.HTTPException):
         return
@@ -146,10 +144,10 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
         embed = discord.Embed(
             title=title,
             description=(
-                f"React with {emoji_text} below to enter!\\n\\n"
-                f"**Prize:** {prize}\\n"
-                f"**Duration:** {duration_text}\\n"
-                f"**Winners:** {winner_count}\\n\\n"
+                f"React with {emoji_text} below to enter!\n\n"
+                f"**Prize:** {prize}\n"
+                f"**Duration:** {duration_text}\n"
+                f"**Winners:** {winner_count}\n\n"
                 f"*Big thanks to {sponsor} for sponsoring this one!*"
             ),
             color=discord.Color.from_rgb(190, 190, 190),
