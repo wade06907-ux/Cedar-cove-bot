@@ -813,6 +813,12 @@ async def _audit_log_reader_loop(bot):
                     change_before = getattr(changes, "before", None)
                     change_after = getattr(changes, "after", None)
                     target_id = getattr(target, "id", None) or getattr(entry, "target_id", None)
+                    if target_id is not None and not str(target_id).isdigit():
+                        logger.debug(
+                            "Ignoring non-numeric audit target ID: guild=%s entry=%s action=%s target_id=%r",
+                            guild.id, entry.id, action_key, target_id,
+                        )
+                        target_id = None
                     target_name = None
                     target_mention = getattr(target, "mention", None) if target is not None else None
                     if target is not None:
