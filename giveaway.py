@@ -1,13 +1,15 @@
+import asyncio
 import re
+import secrets
+
 import discord
 from discord import app_commands
 
 THANK_YOU_CHANNEL_ID = 1566446172753633380
-SPONSOR_CHANNEL_ID = 1535041792188096522
 
 
 def parse_duration(value: str) -> int:
-    match = re.fullmatch(r"\s*(\d+)\s*([mhd])\s*", value.lower())
+    match = re.fullmatch(r"\\s*(\\d+)\\s*([mhd])\\s*", value.lower())
     if not match:
         raise ValueError("Use a duration such as 30m, 2h, or 1d.")
     amount = int(match.group(1))
@@ -18,6 +20,77 @@ def parse_duration(value: str) -> int:
     if seconds > 60 * 86400:
         raise ValueError("Giveaways can run for up to 60 days.")
     return seconds
+
+
+class GiveawayControlView(discord.ui.View):
+    def __init__(self, owner_id: int, cancel_event: asyncio.Event):
+        super().__init__(timeout=None)
+        self.owner_id = owner_id
+        self.cancel_event = cancel_event
+
+    @discord.ui.button(label="Cancel Giveaway", style=discord.ButtonStyle.danger, emoji="🛑")
+    async def cancel_giveaway(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not interaction.user.guild_permissions.manage_guild:
+            await interaction.response.send_message(
+                "You need Manage Server permission to cancel this giveaway.",
+                ephemeral=True,
+            )
+            return
+        self.cancel_event.set()
+        for item in self.children:
+            item.disabled = True
+        await interaction.response.edit_message(view=self)
+        await interaction.followup.send("Giveaway cancellation requested.", ephemeral=True)
+
+
+async def finish_giveaway(bot, channel_id: int, message_id: int, duration: int,
+                          winner_count: int, emoji_text: str, cancel_event: asyncio.Event):
+    try:
+        try:
+            await asyncio.wait_for(cancel_event.wait(), timeout=duration)
+            cancelled = True
+        except asyncio.TimeoutError:
+            cancelled = False
+
+        channel = bot.get_channel(channel_id)
+        if channel is None:
+            channel = await bot.fetch_channel(channel_id)
+        message = await channel.fetch_message(message_id)
+        if not message.embeds:
+            return
+
+        embed = discord.Embed.from_dict(message.embeds[0].to_dict())
+        if cancelled:
+            embed.color = discord.Color.red()
+            embed.description = (embed.description or "") + "\\n\\n🛑 **Giveaway cancelled.**"
+        else:
+            reaction = next(
+                (r for r in message.reactions if str(r.emoji) == emoji_text),
+                None,
+            )
+            entrants = []
+            if reaction is not None:
+                async for user in reaction.users(limit=None):
+                    if not user.bot:
+                        entrants.append(user)
+
+            if entrants:
+                winners = secrets.SystemRandom().sample(entrants, min(winner_count, len(entrants)))
+                mentions = ", ".join(user.mention for user in winners)
+                winner_text = f"🏆 **Winner{'s' if len(winners) != 1 else ''}:** {mentions}"
+            else:
+                winner_text = "Nobody entered this giveaway, so there is no winner."
+
+            embed.color = discord.Color.gold()
+            embed.description = (embed.description or "") + (
+                f"\\n\\n🎉 **Giveaway ended!**\\n{winner_text}"
+            )
+
+        for item in getattr(message, "components", []):
+            pass
+        await message.edit(embed=embed, view=None)
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        return
 
 
 class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
@@ -48,6 +121,7 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
         default="🎉",
         max_length=100,
     )
+
     def __init__(self):
         super().__init__(timeout=300)
 
@@ -72,19 +146,22 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
         embed = discord.Embed(
             title=title,
             description=(
-                f"React with {emoji_text} below to enter!\n\n"
-                f"**Prize:** {prize}\n"
-                f"**Duration:** {duration_text}\n"
-                f"**Winners:** {winner_count}\n\n"
+                f"React with {emoji_text} below to enter!\\n\\n"
+                f"**Prize:** {prize}\\n"
+                f"**Duration:** {duration_text}\\n"
+                f"**Winners:** {winner_count}\\n\\n"
                 f"*Big thanks to {sponsor} for sponsoring this one!*"
             ),
             color=discord.Color.from_rgb(190, 190, 190),
         )
         embed.set_footer(text="Cedar Cove Giveaways")
         await interaction.response.defer(ephemeral=True)
+        cancel_event = asyncio.Event()
+        view = GiveawayControlView(interaction.user.id, cancel_event)
         try:
             message = await interaction.channel.send(
                 embed=embed,
+                view=view,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             await message.add_reaction(emoji)
@@ -94,6 +171,14 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
                 ephemeral=True,
             )
             return
+
+        bot = interaction.client
+        bot.loop.create_task(
+            finish_giveaway(
+                bot, interaction.channel_id, message.id, seconds,
+                winner_count, str(emoji), cancel_event,
+            )
+        )
 
         thank_you_channel = interaction.guild.get_channel(THANK_YOU_CHANNEL_ID)
         if thank_you_channel is None:
@@ -111,7 +196,7 @@ class GiveawayModal(discord.ui.Modal, title="Create a Giveaway"):
                 pass
 
         await interaction.followup.send(
-            f"Giveaway posted with {emoji_text} as the entry reaction. Duration: {duration_text}; winners: {winner_count}.",
+            f"Giveaway posted! It will automatically end in {duration_text}, randomly select up to {winner_count} winner(s), and update the original giveaway message.",
             ephemeral=True,
         )
 
