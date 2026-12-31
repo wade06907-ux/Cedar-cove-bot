@@ -3334,6 +3334,8 @@ class MegaBot(commands.Bot):
         setup_global_staff_roles(self, cedar_cove_db)
         from self_roles import setup_self_roles
         await setup_self_roles(self, cedar_cove_db)
+        from giveaway import setup_giveaway
+        setup_giveaway(self)
         if not self._temporary_ban_task:
             self._temporary_ban_task = asyncio.create_task(temporary_ban_expiry_loop(self))
 
