@@ -6,6 +6,32 @@ import discord
 from discord import app_commands
 
 THANK_YOU_CHANNEL_ID = 1566446172753633380
+GIVEAWAY_LOCKS = {}
+
+
+async def delete_existing_giveaways(guild):
+    lock = GIVEAWAY_LOCKS.setdefault(guild.id, asyncio.Lock())
+    async with lock:
+        deleted = 0
+        for channel in guild.text_channels:
+            try:
+                async for message in channel.history(limit=500):
+                    if message.author.id != guild.me.id or not message.embeds:
+                        continue
+                    embed = message.embeds[0]
+                    if (embed.footer.text or "") != "Cedar Cove Giveaways":
+                        continue
+                    description = embed.description or ""
+                    if "Giveaway ended!" in description or "Giveaway cancelled." in description:
+                        continue
+                    try:
+                        await message.delete()
+                        deleted += 1
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                        pass
+            except (discord.Forbidden, discord.HTTPException):
+                continue
+        return deleted
 
 
 def parse_duration(value: str) -> int:
@@ -132,6 +158,8 @@ class ClaimInstructionsModal(discord.ui.Modal, title="Prize Collection Instructi
         )
         embed.set_footer(text="Cedar Cove Giveaways")
         await interaction.response.defer(ephemeral=True)
+        await delete_existing_giveaways(interaction.guild)
+
         cancel_event = asyncio.Event()
         view = GiveawayControlView(interaction.user.id, cancel_event)
         try:
