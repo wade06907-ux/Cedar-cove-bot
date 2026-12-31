@@ -97,7 +97,8 @@ async def finish_giveaway(bot, channel_id: int, message_id: int, duration: int,
 class ClaimInstructionsModal(discord.ui.Modal, title="Prize Collection Instructions"):
     instructions = discord.ui.TextInput(
         label="Where should winners go to claim?",
-        placeholder="Example: Open a ticket and select Prize Claim.",
+        placeholder="Winners should go to the prize-claim channel.",
+        default="<#1535041792188096522>",
         style=discord.TextStyle.paragraph,
         required=False,
         max_length=1000,
