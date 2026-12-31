@@ -4335,15 +4335,8 @@ class UnifiedSetupView(discord.ui.View):
 
     @discord.ui.button(label="Giveaways", emoji="🎉", style=discord.ButtonStyle.secondary, row=2)
     async def giveaways(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = getattr(bot, "giveaway_setup_view", None)
-        if view is None:
-            await interaction.response.send_message("Giveaway settings aren't ready yet. Try again shortly.", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            "## Giveaway Settings\\nChoose how long new giveaways should stay open before the bot randomly selects a winner.",
-            view=view,
-            ephemeral=True,
-        )
+        from giveaway import GiveawayModal
+        await interaction.response.send_modal(GiveawayModal())
 
     @discord.ui.button(label="Self Roles", emoji="🎭", style=discord.ButtonStyle.secondary, row=2)
     async def self_roles(self, interaction: discord.Interaction, button: discord.ui.Button):
